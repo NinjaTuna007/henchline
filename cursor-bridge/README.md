@@ -85,13 +85,19 @@ An agent on this computer can start something in a Cursor terminal that sits idl
 Claude in the folder it was in, say):
 
 ```bash
-handsfree cursor-run --list                                    # each: shell pid@start, folder, what is in front
-handsfree cursor-run --cwd ~/repos/project "claude --continue" # the one Cursor terminal in that folder
+handsfree cursor-run --list                                    # each: shell pid@start, folder, what is in front, window
+handsfree cursor-run --cwd ~/repos/project "claude --continue" # the Cursor terminal in that folder
 handsfree cursor-run --shell 12345@678 "make test"             # that terminal, by its shell
 ```
 
-- The terminal is named by its shell (pid, and start time as `--list` shows it), or by its folder when exactly one
-  Cursor terminal's shell is in it (symlinks resolved); none or several: nothing is typed, and it says which.
+- The terminal is named by its shell (pid, and start time as `--list` shows it), or by its folder (symlinks
+  resolved). `--list` also says which window each terminal is in, and whether it is that window's active terminal
+  (the one its panel shows, or showed last) or hidden (not in the panel's list at all: Cursor's own agent starts
+  its shells so, and a restart brings them back, along with old terminals). With several terminals in one folder,
+  `--cwd` takes the one its window shows: the window's active terminal, else the one not hidden; never a hidden
+  one, even alone (name that with `--shell`). Still none or
+  several (two windows each showing one, or a window whose bridge is older than 0.2.2 and can't say): nothing is
+  typed, and it says which.
 - `{"run": {shell, shell_born, text}}` takes one plain line: no newline, tab or other control character, at most
   2048 characters. Right before writing, the bridge checks in `/proc` that the terminal's top program is still
   that shell (same start time), that the shell itself is in front, leading the terminal's foreground process

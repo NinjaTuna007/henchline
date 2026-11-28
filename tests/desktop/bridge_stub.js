@@ -91,7 +91,17 @@ function ask(sock, line) {
   proc(400, 400, 6000);
 
   // Only real, local terminals, each with its pid; one that never says its pid is left out
-  assert.deepStrictEqual(await localTerminals(), [{ pid: 300, name: "bash" }, { pid: 310, name: "other" }]);
+  assert.deepStrictEqual(await localTerminals(), [{ pid: 300, name: "bash", active: false, hidden: false },
+                                                  { pid: 310, name: "other", active: false, hidden: false }]);
+  // Which is the window's active terminal, and which was started hidden from the user
+  vscode.window.activeTerminal = vscode.window.terminals[3];
+  vscode.window.terminals[0].creationOptions = { hideFromUser: true };
+  assert.deepStrictEqual(await localTerminals(), [{ pid: 300, name: "bash", active: false, hidden: true },
+                                                  { pid: 310, name: "other", active: true, hidden: false }]);
+  vscode.window.terminals[0].creationOptions = { hideFromUser: "yes" };  // only true is hidden
+  assert.strictEqual((await localTerminals())[0].hidden, false);
+  vscode.window.activeTerminal = undefined;
+  vscode.window.terminals[0].creationOptions = {};
   vscode.env.remoteName = "ssh-remote";
   assert.deepStrictEqual(await localTerminals(), []);
   vscode.env.remoteName = undefined;

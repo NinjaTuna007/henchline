@@ -5,10 +5,11 @@
 // (cursorai.action.switchToModelSlug). Henchline writes into the chat itself (through Cursor's debugging port,
 // else with keys). No text and no other command reaches a chat.
 // Since 0.2.0, also about this window's own terminals (an agent CLI started in Cursor's terminal panel):
-// {"terminals"} lists them (their top process's pid), and {"type"}, {"enter"}, {"escape"} write into one, but
-// only while the program Henchline names (pid and start time) is in front of it, checked here right before each
-// write. A shell or any other program in front: nothing is written. The words go as one bracketed paste with its
-// control characters taken out, then Enter, as tmux types them.
+// {"terminals"} lists them (their top process's pid, and since 0.2.2 which one is the window's active terminal and
+// which are hidden), and {"type"}, {"enter"}, {"escape"} write into one, but only while the program Henchline
+// names (pid and start time) is in front of it, checked here right before each write. A shell or any other program
+// in front: nothing is written. The words go as one bracketed paste with its control characters taken out, then
+// Enter, as tmux types them.
 // And {"run"} types one command line into a terminal whose shell itself is in front, waiting for a command (an
 // agent on this computer asked for it with `handsfree cursor-run`; the user's spoken or phone words never come
 // this way). Anything running in that terminal: nothing is written.
@@ -184,16 +185,22 @@ function withinASecond(promise) {
 }
 
 // This window's terminals that run on this computer as processes: pseudoterminals (an extension's own) have none,
-// and a remote window's pids are another computer's
+// and a remote window's pids are another computer's. Each says whether it is this window's active terminal (the
+// one its terminal panel shows, or showed last) and whether it is hidden: started hidden from the user, so it
+// isn't in the panel's list at all (Cursor's own agent starts its shells so, and brings them back after a restart)
 async function localTerminals() {
   if (vscode.env.remoteName) return [];
   const found = [];
+  const active = vscode.window.activeTerminal;
   for (const terminal of vscode.window.terminals) {
     const options = terminal.creationOptions || {};
     if (options.pty) continue;
     let pid;
     try { pid = await withinASecond(terminal.processId); } catch (_) { pid = undefined; }
-    if (whole(pid)) found.push({ pid, name: String(terminal.name || "") });
+    if (whole(pid)) {
+      found.push({ pid, name: String(terminal.name || ""), active: terminal === active,
+                   hidden: options.hideFromUser === true });
+    }
   }
   return found;
 }

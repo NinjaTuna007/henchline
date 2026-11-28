@@ -246,13 +246,20 @@ def helper_of(note: Path) -> Path:
     return note.with_suffix(".reload")
 
 
-def _listed(note: Path, socket_path: Path | None = None, wait: float = 3.0) -> list[int] | None:
-    """The terminal pids one window lists (its bridge, or its reload helper); None when it didn't answer a list."""
+def _terminals_of(note: Path, socket_path: Path | None = None, wait: float = 3.0) -> list[dict] | None:
+    """The terminals one window lists (its bridge, or its reload helper), each with its int pid; None when it
+    didn't answer a list."""
     from voice.desktop.cursor_bridge import ask_note
     said = ask_note(note, {"terminals": True}, socket_path=socket_path, wait=wait)
     if not said or not said.get("ok") or not isinstance(said.get("terminals"), list):
         return None
-    return [t["pid"] for t in said["terminals"] if isinstance(t, dict) and isinstance(t.get("pid"), int)]
+    return [t for t in said["terminals"] if isinstance(t, dict) and isinstance(t.get("pid"), int)]
+
+
+def _listed(note: Path, socket_path: Path | None = None, wait: float = 3.0) -> list[int] | None:
+    """The terminal pids one window lists (its bridge, or its reload helper); None when it didn't answer a list."""
+    listed = _terminals_of(note, socket_path, wait)
+    return None if listed is None else [t["pid"] for t in listed]
 
 
 def _same_cursor(window: dict, shell: int) -> bool:
@@ -652,6 +659,65 @@ def shells_in(folder: str) -> list[int]:
     return [shell for shell in shells() if cwd_of(shell) == want]
 
 
+def windows_listing() -> dict[int, list[dict]]:
+    """Each terminal pid some Cursor window lists, with one entry per window that lists it: {"window": that window's
+    workspace name, "active": it is that window's active terminal (the one its panel shows, or showed last),
+    "hidden": it was started hidden from the user (not in the panel's list; Cursor's own agent starts its shells
+    so, and brings them back after a restart)}. active and hidden are None where the window can't say (a bridge
+    older than 0.2.2, or only its reload helper)."""
+    from voice.desktop.cursor_bridge import live_notes
+    found: dict[int, list[dict]] = {}
+    for note, window in live_notes():
+        new = version(window) >= NEEDED
+        if not new and not helper_of(note).exists():
+            continue
+        listed = _terminals_of(note, None if new else helper_of(note), wait=2.0) or []
+        name = str(window.get("workspace") or "") or "(unnamed)"
+        for terminal in listed:
+            said = {key: terminal.get(key) if isinstance(terminal.get(key), bool) else None
+                    for key in ("active", "hidden")}
+            found.setdefault(terminal["pid"], []).append({"window": name, **said})
+    return found
+
+
+def shown(listed: list[dict]) -> bool:
+    """One window lists that terminal, as its active terminal, and not hidden: the one the user sees there."""
+    return len(listed) == 1 and listed[0]["active"] is True and listed[0]["hidden"] is False
+
+
+def preferred(candidates: list[int], listing: dict[int, list[dict]]) -> list[int]:
+    """Of the Cursor terminals in one folder, the ones that may be the one the user sees: each its window's active
+    terminal, or with none of those, the ones not hidden; a hidden one never. A terminal whose window can't say
+    (an older bridge, no answer, two windows listing it) stays among them at each step, so the caller, taking
+    only exactly one, refuses rather than guesses."""
+    def known(shell: int) -> bool:
+        listed = listing.get(shell, [])
+        return len(listed) == 1 and listed[0]["active"] is not None and listed[0]["hidden"] is not None
+    unknown = {shell for shell in candidates if not known(shell)}
+    active = {shell for shell in candidates if shown(listing.get(shell, []))}
+    if not active:
+        active = {shell for shell in candidates if known(shell) and listing[shell][0]["hidden"] is False}
+    return [shell for shell in candidates if shell in active | unknown]
+
+
+def where_shown(listed: list[dict]) -> str:
+    """Which window lists a terminal, and whether the user sees it there, in a few words."""
+    if not listed:
+        return "no Cursor window lists it"
+    if len(listed) > 1:
+        return f"{len(listed)} Cursor windows list it"
+    seen = listed[0]
+    window = f"window “{seen['window']}”"
+    if seen["hidden"] is True:
+        return window + ", hidden (not in its terminal panel's list)"
+    if seen["active"] is True:
+        return window + ", its active terminal"
+    if seen["active"] is False:
+        return window + ", not its active terminal"
+    return window + (" (it can't say which terminal it shows: its Henchline bridge is older, run ./install.sh "
+                     "agents, then Reload Window there)")
+
+
 def run_line(tab: Tab, command: str) -> str:
     """Types one command line, then Enter, into that Cursor terminal's shell through its window's bridge, only
     while the shell itself is in front, waiting for a command; the bridge checks that again right before writing
@@ -689,9 +755,11 @@ def in_front(shell: int) -> str:
     return "running " + " ".join(w.decode(errors="replace") for w in program[:3] if w)[:80]
 
 
-def describe(shell: int) -> str:
-    """One terminal for a listing: its shell pid and start time, its folder, and what is in front of it."""
-    return f"{shell}@{born(shell)}  {cwd_of(shell)}  ({in_front(shell)})"
+def describe(shell: int, listing: dict[int, list[dict]] | None = None) -> str:
+    """One terminal for a listing: its shell pid and start time, its folder, what is in front of it, and (with the
+    windows' listing) which window it is in and whether the user sees it there."""
+    line = f"{shell}@{born(shell)}  {cwd_of(shell)}  ({in_front(shell)})"
+    return line if listing is None else f"{line}  {where_shown(listing.get(shell, []))}"
 
 
 # Is anything in a Cursor window working? (before it is reloaded: unsure is yes)

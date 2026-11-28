@@ -561,8 +561,8 @@ class RunInShell(BridgeCase):
         self.assertEqual([a for a in mine.asked if "terminals" not in a], [])
 
 
-class CursorRunCommand(BridgeCase):
-    """`handsfree cursor-run`: the terminal by its shell or its folder, never a guess."""
+class CliCase(BridgeCase):
+    """`handsfree cursor-run` itself, on a terminal whose shell waits in the test's folder."""
 
     def setUp(self) -> None:
         super().setUp()
@@ -581,6 +581,10 @@ class CursorRunCommand(BridgeCase):
                 mock.patch.object(self.cli.time, "sleep"):
             code = self.cli.cursor_run(list(args))
         return code, "\n".join(out)
+
+
+class CursorRunCommand(CliCase):
+    """`handsfree cursor-run`: the terminal by its shell or its folder, never a guess."""
 
     def test_by_folder_and_by_shell(self):
         mine = self.bridge("1", lists(SHELL))
@@ -603,6 +607,122 @@ class CursorRunCommand(BridgeCase):
         self.assertEqual(code, 1)
         self.assertIn("2 Cursor terminals are in", said)
         self.assertEqual([a for a in mine.asked if "run" in a], [])
+
+
+def shows(*terminals):
+    """A bridge's answer listing (pid, active, hidden) terminals."""
+    def answer(asked):
+        if asked.get("terminals"):
+            return {"ok": True, "version": "0.2.2", "terminals": [
+                {"pid": p, "name": "bash", "active": a, "hidden": h} for p, a, h in terminals]}
+        return {"ok": True}
+    return answer
+
+
+class SeveralInOneFolder(CliCase):
+    """After a restart Cursor brings back hidden terminals and old ones: --cwd takes the one its window shows."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.proc.add(HOST, MAIN, ["/proc/self/exe", "--type=utility"], exe="/usr/share/cursor/cursor",
+                      children=[SHELL, 301])
+        self.proc.add(301, HOST, ["/usr/bin/bash"], tty=34818, tpgid=301, start=5001, env=["TERM_PROGRAM=vscode"],
+                      cwd=str(self.folder))
+
+    def ran(self, *bridges) -> list[int]:
+        return [a["run"]["shell"] for b in bridges for a in b.asked if "run" in a]
+
+    def test_the_active_terminal_over_a_hidden_one(self):
+        mine = self.bridge("1", shows((SHELL, False, True), (301, True, False)))
+        code, said = self.run_cli("--cwd", str(self.folder), "ls")
+        self.assertEqual(code, 0, said)
+        self.assertEqual(self.ran(mine), [301])
+        self.assertIn("its active terminal", said)
+
+    def test_with_no_active_one_the_one_not_hidden(self):
+        mine = self.bridge("1", shows((SHELL, False, True), (301, False, False)))
+        self.assertEqual(self.run_cli("--cwd", str(self.folder), "ls")[0], 0)
+        self.assertEqual(self.ran(mine), [301])
+
+    def test_the_active_one_busy_is_refused_not_the_hidden_one_taken(self):
+        mine = self.bridge("1", shows((SHELL, False, True), (301, True, False)))
+        self.proc.add(301, HOST, ["/usr/bin/bash"], tty=34818, tpgid=450, start=5001, env=["TERM_PROGRAM=vscode"],
+                      cwd=str(self.folder))
+        code, said = self.run_cli("--cwd", str(self.folder), "ls")
+        self.assertEqual(code, 1)
+        self.assertIn("isn't waiting", said)
+        self.assertEqual(self.ran(mine), [])
+
+    def test_two_windows_each_showing_one_is_refused(self):
+        one = self.bridge("1", shows((SHELL, True, False)))
+        two = self.bridge("2", shows((301, True, False)))
+        code, said = self.run_cli("--cwd", str(self.folder), "ls")
+        self.assertEqual(code, 1)
+        self.assertIn("2 Cursor terminals are in", said)
+        self.assertEqual(said.count("its active terminal"), 2)
+        self.assertEqual(self.ran(one, two), [])
+
+    def test_an_older_bridge_cant_tell_so_it_is_refused(self):
+        mine = self.bridge("1", lists(SHELL, 301))
+        code, said = self.run_cli("--cwd", str(self.folder), "ls")
+        self.assertEqual(code, 1)
+        self.assertIn("Reload Window there", said)
+        self.assertEqual(self.ran(mine), [])
+
+    def test_a_terminal_two_windows_claim_blocks_the_pick(self):
+        self.bridge("1", shows((SHELL, True, False)))
+        mine = self.bridge("2", shows((SHELL, True, False), (301, False, False)))
+        listing = cursor_term.windows_listing()
+        self.assertEqual(cursor_term.preferred([SHELL, 301], listing), [SHELL, 301])
+        self.assertEqual(cursor_term.where_shown(listing[SHELL]), "2 Cursor windows list it")
+        self.assertEqual(self.run_cli("--cwd", str(self.folder), "ls")[0], 1)
+        self.assertEqual(self.ran(mine), [])
+
+    def test_a_window_that_cant_say_blocks_the_pick(self):
+        new = self.bridge("1", shows((301, False, False)))
+        old = self.bridge("2", lists(SHELL), version="0.2.1")
+        code, said = self.run_cli("--cwd", str(self.folder), "ls")
+        self.assertEqual(code, 1)
+        self.assertIn("2 of them could be the one shown", said)
+        self.assertIn("./install.sh agents, then Reload Window there", said)
+        self.assertEqual(self.ran(new, old), [])
+
+    def test_a_window_that_doesnt_answer_blocks_the_pick(self):
+        new = self.bridge("1", shows((301, False, False)))
+        self.bridge("2", lambda asked: {"ok": False, "why": "busy"})
+        code, said = self.run_cli("--cwd", str(self.folder), "ls")
+        self.assertEqual(code, 1)
+        self.assertIn("no Cursor window lists it", said)
+        self.assertEqual(self.ran(new), [])
+
+    def test_a_lone_hidden_terminal_is_never_picked_by_folder(self):
+        shutil.rmtree(self.proc.root / "301")
+        mine = self.bridge("1", shows((SHELL, False, True)))
+        code, said = self.run_cli("--cwd", str(self.folder), "ls")
+        self.assertEqual(code, 1)
+        self.assertIn("1 Cursor terminal is in", said)
+        self.assertIn(f"{SHELL}@5000", said)
+        self.assertEqual(self.ran(mine), [])
+        self.assertEqual(self.run_cli("--shell", f"{SHELL}@5000", "ls")[0], 0)  # named: it is the caller's pick
+        self.assertEqual(self.ran(mine), [SHELL])
+
+    def test_a_busy_shown_terminal_is_refused_with_the_others_listed(self):
+        mine = self.bridge("1", shows((SHELL, False, False), (301, True, False)))
+        self.proc.add(301, HOST, ["/usr/bin/bash"], tty=34818, tpgid=450, start=5001, env=["TERM_PROGRAM=vscode"],
+                      cwd=str(self.folder))
+        code, said = self.run_cli("--cwd", str(self.folder), "ls")
+        self.assertEqual(code, 1)
+        self.assertIn(f"{SHELL}@5000", said)
+        self.assertEqual(self.ran(mine), [])
+
+    def test_the_list_says_each_terminals_window(self):
+        self.bridge("1", shows((SHELL, False, True), (301, True, False)))
+        code, said = self.run_cli("--list")
+        self.assertEqual(code, 0)
+        lines = said.splitlines()
+        self.assertTrue(lines[0].startswith(f"{SHELL}@5000  {os.path.realpath(self.folder)}  (shell waiting"))
+        self.assertTrue(lines[0].endswith("window “ws”, hidden (not in its terminal panel's list)"), lines[0])
+        self.assertTrue(lines[1].endswith("window “ws”, its active terminal"), lines[1])
 
 
 class Busy(ProcCase):
