@@ -30,16 +30,21 @@ class FakeProc:
         self.root = Path(tempfile.mkdtemp(prefix="proc-"))
 
     def add(self, pid, ppid, words, tty=0, tpgid=-1, start=1000, env=(), exe="", children=(), cpu=0, pgrp=0,
-            stdin=None):
+            stdin=None, cwd="", state="S", wchan="poll_schedule_timeout.constprop.0"):
         here = self.root / str(pid)
         (here / "task" / str(pid)).mkdir(parents=True, exist_ok=True)
         (here / "fd").mkdir(exist_ok=True)
         (here / "fd" / "0").unlink(missing_ok=True)
         if stdin or tty:
             (here / "fd" / "0").symlink_to(stdin or f"/dev/pts/{tty - 34816}")
-        fields = ["S", ppid, pgrp or pid, pid, tty, tpgid, 0, 0, 0, 0, 0, cpu, 0, 0, 0, 20, 0, 1, 0, start]
+        fields = [state, ppid, pgrp or pid, pid, tty, tpgid, 0, 0, 0, 0, 0, cpu, 0, 0, 0, 20, 0, 1, 0, start]
         (here / "stat").write_text(f"{pid} ({Path(words[0]).name[:15]}) " + " ".join(map(str, fields)) + " 0 0\n")
         (here / "cmdline").write_bytes(b"\0".join(w.encode() for w in words) + b"\0")
+        (here / "comm").write_text(Path(words[0]).name[:15] + "\n")
+        (here / "wchan").write_text(wchan)
+        if cwd:
+            (here / "cwd").unlink(missing_ok=True)
+            (here / "cwd").symlink_to(cwd)
         (here / "environ").write_bytes(b"\0".join(e.encode() for e in env) + b"\0")
         (here / "task" / str(pid) / "children").write_text(" ".join(map(str, children)))
         if exe:
@@ -242,7 +247,9 @@ def lists(*pids):
     return answer
 
 
-class Typing(ProcCase):
+class BridgeCase(ProcCase):
+    """A Cursor with one terminal, and fake bridges of its windows on real sockets."""
+
     def setUp(self) -> None:
         super().setUp()
         self.folder = Path(tempfile.mkdtemp(prefix="hb-", dir="/tmp"))  # a socket path must stay short
@@ -259,6 +266,8 @@ class Typing(ProcCase):
         self.addCleanup(made.close)
         return made
 
+
+class Typing(BridgeCase):
     def test_one_window_lists_the_terminal_and_types_into_it(self):
         self.bridge("1", lists(999))
         mine = self.bridge("2", lists(SHELL, 998))
@@ -481,6 +490,119 @@ class Typing(ProcCase):
         self.old_window(name="3")  # an older bridge whose helper lists it: reachable once reloaded
         cursor_term._claims = (0.0, {})
         self.assertEqual(cursor_term.agent_tabs(), [(self.tab, CLAUDE)])
+
+
+class RunInShell(BridgeCase):
+    """One command line into a terminal whose shell waits at its prompt (an agent's `handsfree cursor-run`)."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.proc.cursor(front=SHELL)
+        self.proc.add(SHELL, HOST, ["/usr/bin/bash", "--init-file", "shellIntegration-bash.sh"], tty=TTY,
+                      tpgid=SHELL, start=5000, env=["TERM_PROGRAM=vscode"], cwd=str(self.folder))
+        self.proc.add(CLAUDE, 1, ["sleep"], start=6000)  # no longer on this terminal
+
+    def test_a_waiting_shell_gets_the_line(self):
+        mine = self.bridge("1", lists(SHELL))
+        self.assertTrue(cursor_term.shell_waiting(SHELL))
+        self.assertEqual(cursor_term.run_line(self.tab, "claude --continue"), "")
+        self.assertEqual(mine.asked[-1], {"run": {"shell": SHELL, "shell_born": 5000, "text": "claude --continue"}})
+
+    def test_by_folder_symlinks_resolved_only_one(self):
+        link = self.folder / "link"
+        link.symlink_to(self.folder)
+        self.assertEqual(cursor_term.shells_in(str(link)), [SHELL])
+        self.assertEqual(cursor_term.shells_in(str(self.folder / "elsewhere")), [])
+        self.proc.add(HOST, MAIN, ["/proc/self/exe", "--type=utility"], exe="/usr/share/cursor/cursor",
+                      children=[SHELL, 301])
+        self.proc.add(301, HOST, ["/usr/bin/zsh"], tty=34818, tpgid=301, start=5001, env=["TERM_PROGRAM=vscode"],
+                      cwd=str(self.folder))
+        self.assertEqual(cursor_term.shells_in(str(link)), [SHELL, 301])  # two: the caller refuses
+
+    def test_anything_running_in_it_is_refused_before_asking(self):
+        mine = self.bridge("1", lists(SHELL))
+        self.proc.add(SHELL, HOST, ["/usr/bin/bash"], tty=TTY, tpgid=CLAUDE, start=5000, env=["TERM_PROGRAM=vscode"])
+        self.proc.add(CLAUDE, SHELL, ["claude"], tty=TTY, tpgid=CLAUDE, start=6000)
+        self.assertIn("isn't waiting", cursor_term.run_line(self.tab, "ls"))
+        self.proc.add(SHELL, HOST, ["claude"], tty=TTY, tpgid=SHELL, start=5000, env=["TERM_PROGRAM=vscode"])
+        self.assertIn("isn't waiting", cursor_term.run_line(self.tab, "ls"))  # the terminal runs an agent itself
+        self.proc.add(SHELL, HOST, ["/usr/bin/bash"], tty=TTY, tpgid=SHELL, start=5000, env=["TERM_PROGRAM=vscode"])
+        self.proc.add(450, SHELL, ["sudo"], start=6500, pgrp=SHELL, stdin="pipe:[1]")  # job control off
+        self.assertIn("running in that terminal's shell", cursor_term.run_line(self.tab, "ls"))
+        self.proc.add(450, SHELL, ["sleep"], start=6500, pgrp=450)
+        self.proc.add(SHELL, HOST, ["/usr/bin/bash"], tty=TTY, tpgid=SHELL, start=5000, env=["TERM_PROGRAM=vscode"],
+                      wchan="do_wait")  # a loop between its commands
+        self.assertIn("isn't waiting", cursor_term.run_line(self.tab, "ls"))
+        self.proc.add(SHELL, HOST, ["/usr/bin/bash"], tty=TTY, tpgid=SHELL, start=5000, env=["TERM_PROGRAM=vscode"],
+                      state="R")
+        self.assertIn("isn't waiting", cursor_term.run_line(self.tab, "ls"))
+        self.assertEqual(mine.asked, [])
+
+    def test_not_one_plain_line_or_not_a_cursor_terminal(self):
+        mine = self.bridge("1", lists(SHELL))
+        for line in ("ls\nrm -rf ~", "ls\r", "a\tb", "\x1b[A", "", "  ", "x" * 2049, "\U0001f600" * 1025):
+            self.assertIn("one plain line" if len(line) < 1025 else "longer", cursor_term.run_line(self.tab, line))
+        self.assertIn("isn't a Cursor terminal", cursor_term.run_line(Tab(cursor_term.OWNER, f"{SHELL}@4999"), "ls"))
+        self.assertIn("isn't a Cursor terminal", cursor_term.run_line(Tab(cursor_term.OWNER, f"{HOST}@1000"), "ls"))
+        self.assertEqual(mine.asked, [])
+
+    def test_the_bridges_refusal_and_no_answer(self):
+        self.bridge("1", lambda asked: {"ok": True, "terminals": [{"pid": SHELL}]} if asked.get("terminals")
+                    else {"ok": False, "why": "something is running in that terminal"})
+        self.assertEqual(cursor_term.run_line(self.tab, "ls"), "something is running in that terminal")
+        with mock.patch.object(cursor_bridge, "ask_note", side_effect=[
+                {"ok": True, "terminals": [{"pid": SHELL}]}, {"ok": False, "unknown": True}]):
+            self.assertIn("didn't say whether it typed it", cursor_term.run_line(self.tab, "ls"))
+
+    def test_word_delivery_never_types_into_a_waiting_shell(self):
+        mine = self.bridge("1", lists(SHELL))
+        self.assertFalse(cursor_term.type_line(self.tab, "ls"))
+        self.assertFalse(CursorTerminals(mock.Mock()).type_line(self.tab, "ls"))
+        self.assertEqual([a for a in mine.asked if "terminals" not in a], [])
+
+
+class CursorRunCommand(BridgeCase):
+    """`handsfree cursor-run`: the terminal by its shell or its folder, never a guess."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("handsfree_cursor_run",
+                                                      Path(__file__).resolve().parents[2] / "handsfree/handsfree.py")
+        self.cli = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.cli)
+        self.proc.add(SHELL, HOST, ["/usr/bin/bash"], tty=TTY, tpgid=SHELL, start=5000, env=["TERM_PROGRAM=vscode"],
+                      cwd=str(self.folder))
+        self.proc.add(CLAUDE, 1, ["sleep"], start=6000)
+
+    def run_cli(self, *args) -> tuple[int, str]:
+        out = []
+        with mock.patch("builtins.print", lambda *a, **k: out.append(" ".join(map(str, a)))), \
+                mock.patch.object(self.cli.time, "sleep"):
+            code = self.cli.cursor_run(list(args))
+        return code, "\n".join(out)
+
+    def test_by_folder_and_by_shell(self):
+        mine = self.bridge("1", lists(SHELL))
+        self.assertEqual(self.run_cli("--cwd", str(self.folder), "claude --continue")[0], 0)
+        self.assertEqual(self.run_cli("--shell", f"{SHELL}@5000", "ls")[0], 0)
+        self.assertEqual([a["run"]["text"] for a in mine.asked if "run" in a], ["claude --continue", "ls"])
+
+    def test_no_guessing(self):
+        mine = self.bridge("1", lists(SHELL, 301))
+        code, said = self.run_cli("--cwd", str(self.folder / "nowhere"), "ls")
+        self.assertEqual((code, said), (1, f"no Cursor terminals are in {self.folder / 'nowhere'}"))
+        self.assertEqual(self.run_cli("--shell", f"{SHELL}@4999", "ls")[0], 1)  # that shell is another process now
+        self.assertEqual(self.run_cli("--shell", "abc", "ls")[0], 1)
+        self.assertEqual(self.run_cli("--cwd", str(self.folder))[0], 1)
+        self.proc.add(HOST, MAIN, ["/proc/self/exe", "--type=utility"], exe="/usr/share/cursor/cursor",
+                      children=[SHELL, 301])
+        self.proc.add(301, HOST, ["/usr/bin/zsh"], tty=34818, tpgid=301, start=5001, env=["TERM_PROGRAM=vscode"],
+                      cwd=str(self.folder))
+        code, said = self.run_cli("--cwd", str(self.folder), "ls")
+        self.assertEqual(code, 1)
+        self.assertIn("2 Cursor terminals are in", said)
+        self.assertEqual([a for a in mine.asked if "run" in a], [])
 
 
 class Busy(ProcCase):

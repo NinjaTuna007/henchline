@@ -28,7 +28,8 @@ counts as working; then the message is refused with the reason, and the next one
 - Each Cursor window runs the extension, which listens on a private socket in
   `~/.local/state/ptt/cursor-bridge/` (folder 0700, socket 0600) and accepts a few requests about one chat by
   its id: open it (Cursor's `composer.openComposer`), stop it, and set its model (below). No text reaches a chat
-  through it, and no other command runs (text goes only to an agent in one of its terminals, below).
+  through it, and no other command runs (text goes only to an agent in one of its terminals, or as one command
+  line an agent on this computer asks for, below).
 - Cursor says yes to any id, so Henchline picks the window itself: the one whose workspace folder is the project
   holding that chat's transcript (`~/.cursor/projects/<project>/agent-transcripts/<id>`). No such window, or two:
   nothing is typed, and the phone says why.
@@ -75,6 +76,31 @@ bridge (0.2.0 and later) types into it instead:
   and `{"enter"}` (the Cursor CLI's "send now") take the same check.
 - No screen is read back: whether the words arrived is read from the agent's own log, as the phone's ticks are.
   Switching a model there, and reading its plan or its screen, work only in tmux.
+
+## A command in a Cursor terminal (for agents)
+
+An agent on this computer can start something in a Cursor terminal that sits idle at its prompt (to restart
+Claude in the folder it was in, say):
+
+```bash
+handsfree cursor-run --list                                    # each: shell pid@start, folder, what is in front
+handsfree cursor-run --cwd ~/repos/project "claude --continue" # the one Cursor terminal in that folder
+handsfree cursor-run --shell 12345@678 "make test"             # that terminal, by its shell
+```
+
+- The terminal is named by its shell (pid, and start time as `--list` shows it), or by its folder when exactly one
+  Cursor terminal's shell is in it (symlinks resolved); none or several: nothing is typed, and it says which.
+- `{"run": {shell, shell_born, text}}` takes one plain line: no newline, tab or other control character, at most
+  2048 characters. Right before writing, the bridge checks in `/proc` that the terminal's top program is still
+  that shell (same start time), that the shell itself is in front, leading the terminal's foreground process
+  group with nothing else in that group, and that it sleeps where a shell waits at its prompt for a key (not
+  running a loop or a builtin). Then Ctrl+C (a line half typed at the prompt is dropped, not run with this one,
+  and a vi-mode prompt is back in insert mode), the same check again, the line and Enter. Anything running in
+  that terminal (an agent, an editor, a build): nothing is written.
+- The command runs as the user in Cursor's shell, outside any sandbox the asking agent runs in: whatever can
+  reach the bridge's socket (only the user's own processes: folder 0700, socket 0600) can run commands there.
+- This is only for an agent's own explicit command. The user's spoken and phone words never come this way: they
+  reach only an agent in front of a terminal, as above, so a misheard sentence never becomes a shell command.
 
 ## Limits
 

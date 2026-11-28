@@ -30,13 +30,18 @@ require.cache.vscode = { id: "vscode", filename: "vscode", loaded: true, exports
 // /proc/<pid>/stat: state ppid pgrp session tty tpgid … starttime (the 20th field after the name)
 const procs = {};  // /proc/<pid>/stat → its text
 const inputs = {};  // /proc/<pid>/fd/0 → where it points
-function proc(pid, tpgid, start, { ppid = 1, pgrp = pid, stdin = "/dev/pts/1" } = {}) {
-  const fields = ["S", ppid, pgrp, pid, 34817, tpgid, 0, 0, 0, 0, 0, 0, 0, 0, 0, 20, 0, 1, 0, start, 0];
+function proc(pid, tpgid, start, { ppid = 1, pgrp = pid, stdin = "/dev/pts/1", comm = "bash", state = "S",
+                                   wchan = "poll_schedule_timeout.constprop.0" } = {}) {
+  const fields = [state, ppid, pgrp, pid, 34817, tpgid, 0, 0, 0, 0, 0, 0, 0, 0, 0, 20, 0, 1, 0, start, 0];
   procs[`/proc/${pid}/stat`] = `${pid} (a b) ${fields.join(" ")}\n`;
+  procs[`/proc/${pid}/comm`] = `${comm}\n`;
+  procs[`/proc/${pid}/wchan`] = wchan;
   inputs[`/proc/${pid}/fd/0`] = stdin;
 }
 function gone(pid) {
   delete procs[`/proc/${pid}/stat`];
+  delete procs[`/proc/${pid}/comm`];
+  delete procs[`/proc/${pid}/wchan`];
   delete inputs[`/proc/${pid}/fd/0`];
 }
 function missing() {
@@ -67,7 +72,7 @@ fs.readFileSync = function (file, ...rest) {
 };
 
 const extension = require(path.resolve(process.argv[2]));
-const { terminalRequest, localTerminals } = extension._test;
+const { terminalRequest, runRequest, localTerminals } = extension._test;
 const check = { shell: 300, shell_born: 5000, front: 400, front_born: 6000, agent: 400, agent_born: 6000 };
 
 function ask(sock, line) {
@@ -161,6 +166,50 @@ function ask(sock, line) {
   assert.deepStrictEqual(sent.splice(0), [["bash", "\x1b[200~hi\x1b[201~"]]);
   proc(300, 400, 5000);
 
+  // {"run"}: one command line into a terminal whose shell itself is in front, Ctrl+C first for a half-typed line
+  const idle = { shell: 300, shell_born: 5000 };
+  proc(300, 300, 5000);
+  assert.deepStrictEqual(await runRequest({ ...idle, text: "claude --continue" }), { ok: true });
+  assert.deepStrictEqual(sent.splice(0), [["bash", "\x03"], ["bash", "claude --continue\r"]]);
+  // Not one plain line: nothing written
+  for (const text of ["a\nb", "a\rb", "a\tb", "x\x1b[201~", "", "   ", "\u0085x", "y".repeat(2049), 7]) {
+    assert.match((await runRequest({ ...idle, text })).why, /not one plain command line/);
+  }
+  assert.match((await runRequest({ shell: "300", shell_born: 5000, text: "ls" })).why, /not a terminal check/);
+  assert.match((await runRequest(null)).why, /not a terminal check/);
+  // Anything running in it (an agent in front), a reused pid, a terminal of another window, the top program not
+  // a shell, another program of the shell's group reading the terminal: nothing written
+  proc(300, 400, 5000);
+  assert.match((await runRequest({ ...idle, text: "ls" })).why, /isn't waiting for a command/);
+  proc(300, 300, 5000, { pgrp: 299 });
+  assert.match((await runRequest({ ...idle, text: "ls" })).why, /isn't waiting for a command/);
+  proc(300, 300, 4999);
+  assert.match((await runRequest({ ...idle, text: "ls" })).why, /shell is gone/);
+  proc(300, 300, 5000, { comm: "claude" });
+  assert.match((await runRequest({ ...idle, text: "ls" })).why, /isn't a shell/);
+  proc(300, 300, 5000);
+  assert.match((await runRequest({ shell: 999, shell_born: 5000, text: "ls" })).why, /isn't in this window/);
+  proc(470, 300, 6700, { ppid: 300, pgrp: 300, stdin: "pipe:[9]" });  // a job with job control off: in its group
+  assert.match((await runRequest({ ...idle, text: "ls" })).why, /running in that terminal's shell/);
+  gone(470);
+  // The shell leads the foreground group but isn't asleep at its prompt (a loop between its commands, running)
+  proc(300, 300, 5000, { wchan: "do_wait" });
+  assert.match((await runRequest({ ...idle, text: "ls" })).why, /isn't waiting for a command/);
+  proc(300, 300, 5000, { state: "R" });
+  assert.match((await runRequest({ ...idle, text: "ls" })).why, /isn't waiting for a command/);
+  proc(300, 300, 5000, { wchan: "n_tty_read" });
+  assert.deepStrictEqual(await runRequest({ ...idle, text: "ls" }), { ok: true });
+  sent.splice(0);
+  proc(300, 300, 5000);
+  assert.deepStrictEqual(sent, []);
+  // Something starts in it between the Ctrl+C and the command: the command isn't typed
+  const running = runRequest({ ...idle, text: "ls" });
+  setTimeout(() => proc(300, 400, 5000), 20);
+  said = await running;
+  assert.match(said.why, /nothing was typed but Ctrl\+C/);
+  assert.deepStrictEqual(sent.splice(0), [["bash", "\x03"]]);
+  proc(300, 400, 5000);
+
   // Over its socket: the note says its version, chat requests keep their 4 KB line, words may be longer
   const subscriptions = [];
   extension.activate({ subscriptions });
@@ -183,6 +232,15 @@ function ask(sock, line) {
   said = JSON.parse(await ask(sock, JSON.stringify({ type: { ...check, text: long, enter: true } }) + "\n"));
   assert.deepStrictEqual(said, { ok: true });
   assert.strictEqual(sent.splice(0)[0][1], "\x1b[200~" + long + "\x1b[201~");
+  // A {"run"} over the socket; its line may be longer than a chat request's, not longer than 16 KB
+  proc(300, 300, 5000);
+  const command = "cd '/a b' && claude --continue \u00e9";
+  said = JSON.parse(await ask(sock, JSON.stringify({ run: { ...idle, text: command } }) + "\n"));
+  assert.deepStrictEqual(said, { ok: true });
+  assert.deepStrictEqual(sent.splice(0).map((s) => s[1]), ["\x03", command + "\r"]);
+  assert.strictEqual(await ask(sock, JSON.stringify({ run: { ...idle, text: "x".repeat(17000) } }) + "\n"), "");
+  assert.deepStrictEqual(sent, []);
+  proc(300, 400, 5000);
   extension.deactivate();
   console.log("ok");
 })().catch((e) => { console.error(e); process.exit(1); });

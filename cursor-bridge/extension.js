@@ -9,6 +9,9 @@
 // only while the program Henchline names (pid and start time) is in front of it, checked here right before each
 // write. A shell or any other program in front: nothing is written. The words go as one bracketed paste with its
 // control characters taken out, then Enter, as tmux types them.
+// And {"run"} types one command line into a terminal whose shell itself is in front, waiting for a command (an
+// agent on this computer asked for it with `handsfree cursor-run`; the user's spoken or phone words never come
+// this way). Anything running in that terminal: nothing is written.
 // The socket and its note are only the user's (0700 folder, 0600 files), under ~/.local/state/ptt/cursor-bridge/.
 const fs = require("fs");
 const net = require("net");
@@ -21,6 +24,9 @@ const CHAT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const VERSION = require("./package.json").version;
 const LINE = 4096;  // bytes: one short line is all a request about a chat ever takes
 const TYPE_LINE = 1 << 20;  // bytes of a {"type"} request's line, which carries the words
+const RUN_LINE = 16384;  // bytes of a {"run"} request's line: one command
+const RUN_MOST = 2048;  // characters in that command
+const NOT_A_LINE = /[\x00-\x1f\x7f-\x9f]/;  // a command with any of these (a newline, a tab, ESC) isn't one plain line
 // Control characters a terminal or a TUI would act on instead of showing: C0 except tab and newline, DEL, and C1.
 // ESC above all: "ESC[201~" would end the paste early and type the rest as keys
 const CONTROLS = /[\x00-\x08\x0b-\x1f\x7f\x80-\x9f]/g;
@@ -67,21 +73,99 @@ function stillInFront(check) {
       (check.agent !== check.front && agent[1] !== String(check.front))) {
     return "the agent isn't in front of that terminal any more";
   }
+  return readerIn(check.shell, check.front, [check.front, check.agent],
+                  "another program the agent started is reading that terminal");
+}
+
+// Another process of that process group (but those named) reads the shell's terminal: `why` when so, "" when not
+function readerIn(shellPid, group, known, why) {
   let line;
-  try { line = fs.readlinkSync(`/proc/${check.shell}/fd/0`); } catch (_) { return "that terminal can't be checked"; }
+  try { line = fs.readlinkSync(`/proc/${shellPid}/fd/0`); } catch (_) { return "that terminal can't be checked"; }
   let pids = [];
   try { pids = fs.readdirSync("/proc"); } catch (_) { return "that terminal can't be checked"; }
   for (const name of pids) {
     if (!/^\d+$/.test(name)) continue;
     const pid = Number(name);
-    if (pid === check.front || pid === check.agent) continue;
+    if (known.includes(pid)) continue;
     const other = stat(pid);
-    if (!other || other[2] !== String(check.front)) continue;
+    if (!other || other[2] !== String(group)) continue;
     let input = "";
     try { input = fs.readlinkSync(`/proc/${pid}/fd/0`); } catch (_) { continue; }
-    if (input === line) return "another program the agent started is reading that terminal";
+    if (input === line) return why;
   }
   return "";
+}
+
+// A terminal's top program by its name (/proc/<pid>/comm): a shell, or something started as the terminal itself
+const SHELLS = new Set(["bash", "zsh", "fish", "sh", "dash", "ksh", "mksh", "tcsh", "csh"]);
+function programOf(pid) {
+  try { return fs.readFileSync(`/proc/${pid}/comm`, "utf8").trim(); } catch (_) { return ""; }
+}
+
+// Where a shell sleeps while it waits at its prompt for a key (bash's readline, zsh and fish poll the terminal).
+// A shell running a loop or a builtin between commands also leads the foreground group, but isn't asleep there
+// (a builtin `read` sleeps there too: the Ctrl+C below ends it, and the second check then finds the prompt)
+const PROMPT_WAITS = new Set(["n_tty_read", "wait_woken", "poll_schedule_timeout", "do_select", "do_sys_poll",
+  "ep_poll"]);
+function atPrompt(pid, fields) {
+  let wchan = "";
+  try { wchan = fs.readFileSync(`/proc/${pid}/wchan`, "utf8").trim().split(".")[0]; } catch (_) { return false; }
+  return fields[0] === "S" && PROMPT_WAITS.has(wchan);
+}
+
+// Any other process in that process group (a job started with job control off stays in the shell's group, and
+// one that opens /dev/tty itself would read the line): its pid, else 0
+function otherInGroup(group) {
+  let pids = [];
+  try { pids = fs.readdirSync("/proc"); } catch (_) { return -1; }
+  for (const name of pids) {
+    if (!/^\d+$/.test(name) || Number(name) === group) continue;
+    const other = stat(Number(name));
+    if (other && other[2] === String(group)) return Number(name);
+  }
+  return 0;
+}
+
+// The terminal's shell (same start time) is in front of it itself and waits at its prompt: it leads its process
+// group, that group is the terminal's foreground, nothing else is in that group, and the shell sleeps waiting for
+// a key. "" when so, else why. Asked right before every write of a {"run"}.
+function shellWaiting(check) {
+  const shell = stat(check.shell);
+  if (!shell || shell[19] !== String(check.shell_born)) return "that terminal's shell is gone";
+  if (!SHELLS.has(programOf(check.shell))) return "that terminal's top program isn't a shell";
+  const busy = "something is running in that terminal: its shell isn't waiting for a command";
+  if (shell[2] !== String(check.shell) || shell[5] !== String(check.shell)) return busy;
+  if (otherInGroup(check.shell) !== 0) return "another program is running in that terminal's shell";
+  if (!atPrompt(check.shell, shell)) return busy;
+  return "";
+}
+
+// {"run": {shell, shell_born, text}}: the answer to send back
+function runRequest(check) {
+  if (!check || !whole(check.shell) || !whole(check.shell_born)) {
+    return Promise.resolve({ ok: false, why: "not a terminal check" });
+  }
+  const text = check.text;
+  if (typeof text !== "string" || !text.trim() || text.length > RUN_MOST || NOT_A_LINE.test(text)) {
+    return Promise.resolve({ ok: false, why: "not one plain command line" });
+  }
+  return oneAtATime(check.shell, () => runCommand(check));
+}
+
+async function runCommand(check) {
+  const terminal = await terminalOf(check.shell);
+  if (!terminal) return { ok: false, why: "that terminal isn't in this window" };
+  let why = shellWaiting(check);
+  if (why) return { ok: false, why };
+  // Ctrl+C first, to the shell alone: a line half typed at its prompt (or an open quote) is dropped, not run
+  // together with this command, and a vi-mode prompt is back in insert mode, so the line isn't taken as vi
+  // commands. Cursor's own "run a command in a terminal" does the same
+  terminal.sendText("\x03", false);
+  await pause(150);
+  why = shellWaiting(check);
+  if (why) return { ok: false, why: why + ": nothing was typed but Ctrl+C" };
+  terminal.sendText(check.text + "\r", false);
+  return { ok: true };
 }
 
 function validCheck(check) {
@@ -172,7 +256,8 @@ function activate(context) {
       if (handled) return;
       chunks.push(chunk);
       size += chunk.length;
-      if (size > (chunks[0].toString("latin1", 0, 7) === '{"type"' ? TYPE_LINE : LINE)) {
+      const head = chunks[0].toString("latin1", 0, 7);
+      if (size > (head === '{"type"' ? TYPE_LINE : head.startsWith('{"run"') ? RUN_LINE : LINE)) {
         handled = true;
         conn.destroy();
         return;
@@ -185,6 +270,10 @@ function activate(context) {
         const asked = JSON.parse(buffered.split("\n")[0]);
         if (asked && asked.terminals === true) {
           conn.end(JSON.stringify({ ok: true, version: VERSION, terminals: await localTerminals() }) + "\n");
+          return;
+        }
+        if (asked && asked.run !== undefined) {
+          conn.end(JSON.stringify(await runRequest(asked.run)) + "\n");
           return;
         }
         if (asked && (asked.type !== undefined || asked.enter !== undefined || asked.escape !== undefined)) {
@@ -285,4 +374,4 @@ function deactivate() {
   files = [];
 }
 
-module.exports = { activate, deactivate, _test: { stillInFront, terminalRequest, localTerminals } };
+module.exports = { activate, deactivate, _test: { stillInFront, terminalRequest, runRequest, localTerminals } };

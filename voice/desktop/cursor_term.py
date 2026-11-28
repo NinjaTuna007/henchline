@@ -17,6 +17,10 @@ A window still running an older bridge is reloaded (Cursor's own Reload Window, 
 helper extension in that window, which also says which terminals are its own: never keys), in the background, and
 only while nothing in it works: its terminals survive a reload, no Cursor chat generating, no agent in its Cursor's
 terminals mid-turn. Unsure counts as working.
+
+Separately, an agent on this computer may run one command line in a Cursor terminal whose shell is waiting at its
+prompt (`handsfree cursor-run`, run_line): the bridge checks right before writing that the shell itself is in front.
+That is never the way the user's spoken or phone words go: those reach only an agent in front (type_line).
 """
 
 from __future__ import annotations
@@ -50,6 +54,10 @@ AGENT_QUIET = 10.0  # seconds since an agent's log last changed before its log i
 CURSOR_CLI_QUIET = 60.0  # the Cursor CLI's store, which says nothing readable about a turn: quiet this long
 CPU_SAMPLE = 1.5  # seconds the Cursor CLI's CPU time is watched; it draws its spinner while it works
 CPU_BUSY = 0.05  # share of one CPU over that time that counts as working
+
+RUN_MOST = 2048  # characters in one command line run in a terminal's shell (the bridge takes no more)
+NOT_A_LINE = re.compile(r"[\x00-\x1f\x7f-\x9f]")  # a newline, tab, ESC…: not one plain command line
+SHELLS = {"bash", "zsh", "fish", "sh", "dash", "ksh", "mksh", "tcsh", "csh"}  # the same list as the bridge's
 
 RELOADS = "reloads"  # each Cursor's last reload and its outcome; not .json: every .json in the bridge folder is a note
 _why: dict[tuple[int, str], str] = {}  # (thread, tab address) → the note on that thread's last typing
@@ -596,6 +604,97 @@ def agent_tabs() -> list[tuple[Tab, int]]:
         if agent and claimed.get(shell) == 1:
             found.append((tab, agent))
     return found
+
+
+# One command line into a terminal's waiting shell (an agent's explicit request, never the user's words)
+
+def _comm(pid: int) -> str:
+    try:
+        return (PROC / str(pid) / "comm").read_text().strip()
+    except OSError:
+        return ""
+
+
+def cwd_of(pid: int) -> str:
+    """That process's working folder, symlinks resolved; "" when it can't be read."""
+    try:
+        return os.path.realpath(os.readlink(PROC / str(pid) / "cwd"))
+    except OSError:
+        return ""
+
+
+PROMPT_WAITS = {"n_tty_read", "wait_woken", "poll_schedule_timeout", "do_select", "do_sys_poll", "ep_poll"}
+
+
+def shell_waiting(shell: int) -> bool:
+    """The terminal's top program is a shell, it is in front of its terminal itself (it leads the foreground
+    process group) and sleeps where a shell waits at its prompt for a key: not a loop or a builtin it runs. The
+    same as the bridge's check but for the start time and the rest of its group (run_line checks those)."""
+    if shell <= 0 or _comm(shell) not in SHELLS or _field(shell, 2) != shell or foreground(shell) != shell:
+        return False
+    try:
+        wchan = (PROC / str(shell) / "wchan").read_text().strip().split(".")[0]
+    except OSError:
+        return False
+    fields = _fields(shell)
+    return bool(fields) and fields[0] == "S" and wchan in PROMPT_WAITS
+
+
+def others_in_group(group: int) -> list[int]:
+    """Every other process in that process group (with job control off, the shell's jobs stay in its group)."""
+    found = []
+    for entry in PROC.iterdir():
+        if entry.name.isdigit() and int(entry.name) != group and _field(int(entry.name), 2) == group:
+            found.append(int(entry.name))
+    return found
+
+
+def shells_in(folder: str) -> list[int]:
+    """The Cursor terminals' top processes whose working folder is that folder (symlinks resolved on both sides)."""
+    want = os.path.realpath(folder)
+    return [shell for shell in shells() if cwd_of(shell) == want]
+
+
+def run_line(tab: Tab, command: str) -> str:
+    """Types one command line, then Enter, into that Cursor terminal's shell through its window's bridge, only
+    while the shell itself is in front, waiting for a command; the bridge checks that again right before writing
+    (and sends Ctrl+C first, so a line half typed at the prompt isn't run with it). "" when typed, else why not."""
+    shell, started = parse(tab)
+    if not shell or born(shell) != started or shell not in shells():
+        return "that isn't a Cursor terminal's shell (any more)"
+    if not command.strip() or NOT_A_LINE.search(command):
+        return "the command must be one plain line: no newlines, tabs or other control characters"
+    if len(command.encode("utf-16-le")) // 2 > RUN_MOST:  # counted as the bridge counts (JavaScript's length)
+        return f"the command is longer than {RUN_MOST} characters"
+    if others_in_group(shell):
+        return "another program is running in that terminal's shell"
+    if not shell_waiting(shell):
+        return "something is running in that terminal: its shell isn't waiting for a command"
+    note, why = reach(tab)
+    if note is None:
+        return why
+    from voice.desktop.cursor_bridge import ask_note
+    said = ask_note(note, {"run": {"shell": shell, "shell_born": started, "text": command}}, wait=10)
+    if said and said.get("unknown"):
+        return (f"Cursor's window {_workspace(note)} got the command but didn't say whether it typed it: look "
+                "before trying again")
+    if not said or not said.get("ok"):
+        return str((said or {}).get("why") or "the Henchline bridge in Cursor didn't answer")
+    return ""
+
+
+def in_front(shell: int) -> str:
+    """What is in front of that terminal, in a few words."""
+    if shell_waiting(shell):
+        return "shell waiting for a command"
+    front = foreground(shell)
+    program = _cmdline(front if front > 0 else shell).split(b"\0")
+    return "running " + " ".join(w.decode(errors="replace") for w in program[:3] if w)[:80]
+
+
+def describe(shell: int) -> str:
+    """One terminal for a listing: its shell pid and start time, its folder, and what is in front of it."""
+    return f"{shell}@{born(shell)}  {cwd_of(shell)}  ({in_front(shell)})"
 
 
 # Is anything in a Cursor window working? (before it is reloaded: unsure is yes)

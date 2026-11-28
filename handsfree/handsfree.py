@@ -69,6 +69,15 @@
                                        is up, else a Henchline notification (an ntfy one if Henchline can't
                                        be pushed) that saves and opens it. Any type; kept 7 days. Exit 0 sent,
                                        1 not
+    handsfree cursor-run (--shell PID[@START] | --cwd PATH) COMMAND
+                                       for agents: type one COMMAND line, then Enter, into a Cursor terminal
+                                       whose shell is waiting at its prompt (by its shell, PID@START from
+                                       --list being the safe form, or by its folder when exactly one
+                                       Cursor terminal is in it), through that
+                                       window's Henchline bridge. Refused when anything runs in that terminal,
+                                       for newlines or control characters, or when the folder is ambiguous.
+                                       Never the user's words. Exit 0 typed (then says what is in front)
+    handsfree cursor-run --list         the Cursor terminals: shell pid@start, folder, what is in front
     handsfree show [--screen | --window 0xID] [WORDS]
                                        "show me": a picture of this terminal pane (drawn from tmux's own text,
                                        works with the screen locked), with --window that window's own picture
@@ -794,6 +803,48 @@ def remind(args: list[str]) -> int:
     return 0
 
 
+def cursor_run(args: list[str]) -> int:
+    """`handsfree cursor-run`: one command line into a Cursor terminal's waiting shell, asked for by an agent."""
+    from voice.desktop import cursor_term
+    if args == ["--list"]:
+        for shell in cursor_term.shells():
+            print(cursor_term.describe(shell))
+        return 0
+    if len(args) != 3 or args[0] not in ("--shell", "--cwd"):
+        print("usage: handsfree cursor-run (--shell PID[@START] | --cwd PATH) COMMAND, or --list")
+        return 1
+    how, where, line = args
+    if how == "--shell":
+        found = re.fullmatch(r"(\d+)(?:@(\d+))?", where)
+        if not found:
+            print("--shell takes a pid, or pid@start as --list shows it")
+            return 1
+        shell = int(found.group(1))
+        if found.group(2) and cursor_term.born(shell) != int(found.group(2)):
+            print(f"terminal {where} is gone: its shell isn't that process any more")
+            return 1
+    else:
+        matching = cursor_term.shells_in(where)
+        if len(matching) != 1:
+            print(f"{len(matching) or 'no'} Cursor terminals are in {where}" +
+                  ("; name one with --shell:\n" + "\n".join(cursor_term.describe(m) for m in matching)
+                   if matching else ""))
+            return 1
+        shell = matching[0]
+    tab = cursor_term.tab_of_shell(shell)
+    why = cursor_term.run_line(tab, line) if tab else "that isn't a Cursor terminal's shell"
+    if why:
+        print(f"not typed: {why}")
+        return 1
+    print(f"typed into terminal {tab.address} ({cursor_term.cwd_of(shell)})")
+    for _ in range(30):  # what the command started, to look at: the shell gives the terminal to it
+        time.sleep(0.1)
+        if not cursor_term.shell_waiting(shell):
+            break
+    print("in front now: " + cursor_term.in_front(shell))
+    return 0
+
+
 def main() -> int:
     if {"-h", "--help"} & set(sys.argv[1:]):  # anywhere: never a ring or a text with "--help" as its words
         print(__doc__)
@@ -839,6 +890,8 @@ def main() -> int:
         return send(args)
     if command == "show":
         return show(args)
+    if command == "cursor-run":
+        return cursor_run(args)
     if command == "text":
         args, as_session = taken_as(args)
         if as_session is None:
