@@ -496,5 +496,55 @@ class Refusals(unittest.TestCase):
         self.assertEqual(boss.pid, me)
 
 
+class AskingOnItsScreen(unittest.TestCase):
+    """A Claude at a permission prompt gets nothing typed: the words' Enter would answer "1. Yes"."""
+
+    def deliver(self, waiting: str, urgent: bool = False, agent: str = "claude", born: int = 7):
+        speaker = routing.Speaker(f"{agent}-asking", agent, "henchline", Tab("tmux", "%1"), pid=4242, born=born)
+        terms = mock.Mock()
+        terms.agent_running.return_value = True
+        terms.agent_pid.return_value = 5151  # the agent in that tab now
+        terms.type_line.return_value = True
+        self.waiting = mock.Mock(return_value=waiting)
+        with mock.patch.object(routing, "place", return_value=""), \
+                mock.patch.object(routing, "in_call", return_value=False), \
+                mock.patch.object(routing, "started", return_value=7), \
+                mock.patch.object(routing, "say"), \
+                mock.patch.object(routing, "desktop", return_value=mock.Mock(terminals=terms)), \
+                mock.patch("voice.resume.claude_waiting", self.waiting), \
+                mock.patch("voice.resume.claude_session", return_value={"sessionId": "abc"}), \
+                mock.patch("voice.pickup.claude_last_tool", return_value="Run tests"):
+            return routing.deliver_words("yes go on", routing.Heard.TEXTED, to=speaker, urgent=urgent), terms
+
+    def test_held_with_what_it_asks(self):
+        got, terms = self.deliver("permission prompt", urgent=True)
+        self.assertFalse(got)
+        self.assertIs(got.refusal, routing.Refusal.AGENT_ASKING)
+        self.assertIn("asking your permission on its screen (Run tests)", got.why)
+        self.assertEqual(self.waiting.call_args.args[0], 4242)
+        terms.type_line.assert_not_called()
+        terms.interrupt.assert_not_called()  # "send now"'s Escape would answer it "no"
+
+    def test_another_dialog_is_held_too(self):
+        got, terms = self.deliver("dialog open")
+        self.assertIs(got.refusal, routing.Refusal.AGENT_ASKING)
+        terms.type_line.assert_not_called()
+
+    def test_the_tabs_agent_is_asked_when_the_speakers_process_is_gone(self):
+        got, terms = self.deliver("permission prompt", born=3)  # its pid now names another process
+        self.assertIs(got.refusal, routing.Refusal.AGENT_ASKING)
+        self.assertEqual(self.waiting.call_args.args[0], 5151)
+
+    def test_another_agent_never_reads_a_claude_record(self):
+        got, terms = self.deliver("permission prompt", agent="codex")
+        self.assertTrue(got)
+        self.waiting.assert_not_called()
+
+    def test_typed_once_answered(self):
+        got, terms = self.deliver("")
+        self.assertTrue(got)
+        terms.type_line.assert_called_once()
+
+
 if __name__ == "__main__":
     unittest.main()

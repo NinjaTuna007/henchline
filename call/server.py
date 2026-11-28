@@ -2562,6 +2562,8 @@ def switch_claude(target: Speaker, model: str, settings: dict) -> str:
     terminals = desktop().terminals
     if not terminals.agent_running(target.tab):
         return "That agent isn't running."
+    if asking := routing.claude_asking(target, target.tab):  # the command's Enter would answer its question
+        return asking
     path = Path.home() / ".claude/settings.json"
     try:
         before = path.read_text() if path.exists() else ""
@@ -2626,6 +2628,8 @@ def switch_model(target: Speaker, model: dict) -> str:
     if not terminals.agent_running(target.tab):
         return "That agent isn't running."
     if target.agent == "claude":
+        if asking := routing.claude_asking(target, target.tab):  # the command's Enter would answer its question
+            return asking
         # Claude's /model also makes it the default for new sessions: the user's default is put back after
         settings = Path.home() / ".claude/settings.json"
         before = read_json(settings).get("model")
@@ -2853,36 +2857,14 @@ def claude_working(target: Speaker) -> bool | None:
     return claude_activity(target)[0]
 
 
-TOOL_WORDS = {"Read": "reading", "Edit": "editing", "Write": "writing", "MultiEdit": "editing",
-              "NotebookEdit": "editing", "Grep": "searching", "Glob": "looking for files",
-              "WebFetch": "reading the web", "WebSearch": "searching the web", "Agent": "working with a helper",
-              "Task": "working with a helper", "Skill": "using a skill", "TodoWrite": "planning"}
-
-
-def tool_label(call: dict) -> str:
-    """A few words for the phone on what a tool call does: a command's own description ("Run the unit tests"),
-    else the tool's verb and the file's name ("editing routing.py"). Never the command itself, nor a path's
-    folders: the phone shows it as it is."""
-    name = str(call.get("name", ""))
-    given = call.get("input") if isinstance(call.get("input"), dict) else {}
-    if name in ("Bash", "PowerShell"):
-        words = str(given.get("description") or "running a command")
-    else:
-        words = TOOL_WORDS.get(name, f"using {name}" if re.fullmatch(r"[A-Za-z_]{1,30}", name) else "using a tool")
-        path = given.get("file_path") or given.get("notebook_path")
-        if isinstance(path, str) and path and name in TOOL_WORDS:
-            words += " " + Path(path).name
-    words = " ".join(words.split())
-    return words[:60] + ("…" if len(words) > 60 else "")
-
-
 def claude_activity(target: Speaker) -> tuple[bool | None, str, str]:
     """Is that Claude session in the middle of a turn? Its session log, newest line first, up to the first that
     tells: a turn's end (Claude writes turn_duration), a reply that ended, an interruption: no; a prompt, a tool
     call or its result: yes. None when its log isn't found, or mid-turn but quiet for STALE (a long command, or
     killed: the phone then guesses). A permission prompt or a question to you reads as working: the log can't
-    tell them apart. With it, what it is doing: "tool" (a tool it called is running) or "thinking" (the model is
-    thinking or writing: after your prompt or a tool's result), and for a tool, a few words on it."""
+    tell them apart (Claude's own record can: resume.claude_waiting). With it, what it is doing: "tool" (a tool
+    it called is running) or "thinking" (the model is thinking or writing: after your prompt or a tool's result),
+    and for a tool, a few words on it."""
     uuid = target.session.removeprefix("claude-")
     if not re.fullmatch(r"[0-9a-f-]{36}", uuid):
         return None, "", ""
@@ -2899,11 +2881,11 @@ def claude_activity(target: Speaker) -> tuple[bool | None, str, str]:
                 return False, "", ""
             if kind == "assistant" and isinstance(message, dict) and message.get("stop_reason"):
                 # A tool call waiting on its result: working (or waiting on you, at a permission prompt or a
-                # question: the log can't tell); after a long silence, not known
+                # question: the log can't tell, resume.claude_waiting can); after a long silence, not known
                 if message.get("stop_reason") != "tool_use":
                     return False, "", ""
                 calls = [p for p in message.get("content") or [] if isinstance(p, dict) and p.get("type") == "tool_use"]
-                label = tool_label(calls[0]) if calls else ""
+                label = pickup.tool_label(calls[0]) if calls else ""
                 if len(calls) > 1:
                     label += f" (+{len(calls) - 1} more)"
                 return (None, "", "") if quiet else (True, "tool", label)

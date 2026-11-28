@@ -125,6 +125,26 @@ class ClaudeRecord(unittest.TestCase):
         resumed = b"claude\0--resume\0" + self.OTHER.encode()
         self.assertTrue(resume._is_chat("claude", self.OTHER, self.pid, env, resumed))
 
+    def test_a_permission_prompt_is_read_from_the_record_until_it_is_answered(self):
+        self.write(status="waiting", waitingFor="permission prompt")
+        self.assertEqual(resume.claude_waiting(self.pid), "permission prompt")
+        self.write(status="busy")  # answered yes: the tool runs
+        self.assertEqual(resume.claude_waiting(self.pid), "")
+        self.write(status="waiting")  # another dialog, unnamed
+        self.assertEqual(resume.claude_waiting(self.pid), "dialog open")
+        self.write(status="waiting", waitingFor="permission prompt", procStart="1")  # an earlier process's record
+        self.assertEqual(resume.claude_waiting(self.pid), "")
+
+    def test_a_record_as_claude_writes_it(self):
+        # Copied from a Claude Code 2.1.326 process at a permission prompt (2026-11-28), its pid and start ours
+        self.write(cwd="/home/u/p", startedAt=1795896725718, version="2.1.326", peerProtocol=1,
+                   peerFeatures=["notify_idle"], kind="interactive", entrypoint="cli", pidDomain="linux:x:pid:[1]",
+                   asksForConvertedSkills=False, tmux="p:@0.%0", messagingSocketPath="/run/user/1000/cc-socks/1.sock",
+                   name="perm-a5", nameSource="derived", nameSince=1795896725718, status="waiting",
+                   updatedAt=1795897196079, statusUpdatedAt=1795897196079, waitingFor="permission prompt")
+        self.assertEqual(resume.claude_waiting(self.pid), "permission prompt")
+        self.assertEqual(resume.claude_record(self.pid), self.CHAT)
+
     def test_without_a_record_only_the_command_line_names_it(self):
         self.assertIsNone(resume.claude_record(self.pid))
         command = b"claude\0--resume\0" + self.CHAT.encode()

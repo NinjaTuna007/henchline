@@ -33,6 +33,7 @@ class Refusal(str, Enum):
     NO_TAB = "no terminal tab"
     AGENT_GONE = "the agent isn't running"
     TERMINAL_GONE = "the terminal is gone"
+    AGENT_ASKING = "the agent is asking on its screen"  # a permission prompt or another question: Enter answers it
 
     @classmethod
     def from_bridge(cls, said: str) -> Refusal:

@@ -628,7 +628,7 @@ INTERRUPT_FOR = 20.0  # seconds a held send on the call covers the turn being sp
 
 def arm_interrupt() -> None:
     """The call's send button was held with nothing typed: stop the agent now, and the next spoken turn cuts in
-    instead of waiting in its queue."""
+    instead of waiting in its queue. At a permission prompt its Escape answers "no": that is the stop asked for."""
     CALL_INTERRUPT.parent.mkdir(parents=True, exist_ok=True)
     CALL_INTERRUPT.write_text(str(time.time()))
     speaker = last_speaker()
@@ -744,6 +744,36 @@ def with_ears(tag: str, heard: Heard, ear: Ears, said_at: float | None = None) -
     return f"{tag[:-1]} · {' · '.join(more)}]" if more else tag
 
 
+_unrecorded: set[int] = set()  # Claude processes logged once as having no record of their own
+
+
+def claude_asking(speaker: Speaker, tab: Tab) -> str:
+    """Why nothing may be typed to this Claude now, in words for the user: it waits on its screen for an answer,
+    by its own record (resume.claude_waiting). Empty when it doesn't, or it isn't a Claude. Without a record it
+    is typed to as before; that is logged once per process, so a changed record format shows in the log."""
+    if speaker.agent != "claude":
+        return ""
+    from voice import pickup, resume
+    alive = bool(speaker.pid) and started(speaker.pid) == speaker.born
+    pid = speaker.pid if alive else desktop().terminals.agent_pid(tab)
+    if not pid:
+        return ""
+    record = resume.claude_session(pid)
+    if record is None and pid not in _unrecorded:
+        _unrecorded.add(pid)
+        log(HANDSFREE_LOG, f"claude {pid} has no record of its own in ~/.claude/sessions: can't tell if it is asking")
+    waiting = resume.claude_waiting(pid, record) if record else ""
+    if not waiting:
+        return ""
+    if waiting != "permission prompt":
+        return (f"Claude is waiting on its screen for an answer ({waiting}), so I didn't type that: the Enter would "
+                "answer it. Answer it on the laptop first, then send it again.")
+    chat = str(record.get("sessionId") or "")
+    tool = pickup.claude_last_tool(chat) if chat else ""
+    return (f"Claude is asking your permission on its screen{f' ({tool})' if tool else ''}, so I didn't type that: "
+            "the Enter would answer it. Answer it on the laptop first, then send it again.")
+
+
 def deliver_words(text: str, heard: Heard, to: Speaker | None = None, urgent: bool = False,
                   extra: str = "", sender: str | None = None, before: str = "", ear: Ears = Ears.LAPTOP,
                   said_at: float | None = None) -> Delivery:
@@ -840,6 +870,13 @@ def deliver_words(text: str, heard: Heard, to: Speaker | None = None, urgent: bo
         log(HANDSFREE_LOG, f"{speaker.agent} {speaker.pid} isn't the agent in {tab.address}: not typed")
         return refuse(Refusal.AGENT_GONE, "I heard you, but another agent is in that terminal now, so I didn't type "
                       "it anywhere.", quiet)
+    # A Claude asking on its screen (a tool's permission, another dialog): the words' Enter would answer it, as
+    # "1. Yes" ran a tool in a live test (2026-11-28). Checked before "send now", whose Escape would answer it "no".
+    # Checked once, here: a question Claude raises in the moment until the Enter lands (a fraction of a second, a
+    # Cursor terminal's bridge pastes and presses Enter in one go) is not caught.
+    if asking := claude_asking(speaker, tab):
+        log(HANDSFREE_LOG, f"claude in {tab.address} is asking on its screen: not typed")
+        return refuse(Refusal.AGENT_ASKING, asking, quiet)
     # Not twice within 2 s: a second Escape opens the agent's history picker (Claude) or edits the last message
     # (Codex), and the words would land there. Cursor is steered after the words are typed, not stopped.
     if urgent and not (speaker.agent == "cursor" and not speaker.in_editor) and time.time() - _interrupted.get(tab.address, 0.0) > 2 and desktop().terminals.interrupt(tab):

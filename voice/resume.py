@@ -40,11 +40,9 @@ def carries(agent: str, chat: str, environ: bytes) -> bool:
     return marked(environ).get(MARK.get(agent, ""), "") == chat
 
 
-def claude_record(pid: int) -> str | None:
-    """The chat a Claude process is on now, from Claude's own record of it (`~/.claude/sessions/<pid>.json`).
-    None when there is no record for this process (an older pid's record is not its). Its environment keeps the
-    chat it started with, and a chat picked with `claude --resume` or `/resume` is in neither the environment
-    nor the command line: without this, Henchline started a second copy of a chat that was running."""
+def claude_session(pid: int) -> dict | None:
+    """Claude Code's own record of a running process (`~/.claude/sessions/<pid>.json`: its chat, name, status).
+    None when there is none for this very process (an older pid's record is not its)."""
     import json
     try:
         record = json.loads((Path.home() / f".claude/sessions/{pid}.json").read_text())
@@ -53,8 +51,29 @@ def claude_record(pid: int) -> str | None:
         return None
     if not isinstance(record, dict) or record.get("pid") != pid or str(record.get("procStart", "")) != started:
         return None
-    chat = record.get("sessionId")
+    return record
+
+
+def claude_record(pid: int) -> str | None:
+    """The chat a Claude process is on now, from Claude's own record of it (claude_session).
+    None when there is no record for this process. Its environment keeps the
+    chat it started with, and a chat picked with `claude --resume` or `/resume` is in neither the environment
+    nor the command line: without this, Henchline started a second copy of a chat that was running."""
+    record = claude_session(pid)
+    chat = record.get("sessionId") if record else None
     return chat if isinstance(chat, str) and chat else None
+
+
+def claude_waiting(pid: int, record: dict | None = None) -> str:
+    """What a Claude process waits on the user to answer on its screen, from its own record: "permission prompt"
+    for a tool's permission question, or another dialog's label ("dialog open", "input needed", …). Empty when it
+    waits on nothing, or there is no record. Measured with 2.1.326: "waiting" is written as the question shows
+    and becomes "busy" or "idle" the moment it is answered (yes, no or Escape); auto mode's own checks never set it.
+    Typing a line there would answer it: Enter picks the highlighted "1. Yes". record: claude_session's, if read."""
+    record = record or claude_session(pid)
+    if not record or record.get("status") != "waiting":
+        return ""
+    return str(record.get("waitingFor") or "dialog open")
 
 
 def _is_chat(agent: str, chat: str, pid: int, environ: bytes, command: bytes) -> bool:

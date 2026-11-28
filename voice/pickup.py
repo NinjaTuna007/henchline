@@ -153,3 +153,51 @@ def took(agent: str, session: str, words: str, since: float | None = None) -> fl
     if agent == "codex":
         return codex_took(session.removeprefix("codex-"), wanted, since)
     return None
+
+
+TOOL_WORDS = {"Read": "reading", "Edit": "editing", "Write": "writing", "MultiEdit": "editing",
+              "NotebookEdit": "editing", "Grep": "searching", "Glob": "looking for files",
+              "WebFetch": "reading the web", "WebSearch": "searching the web", "Agent": "working with a helper",
+              "Task": "working with a helper", "Skill": "using a skill", "TodoWrite": "planning"}
+
+
+def tool_label(call: dict) -> str:
+    """A few words for the phone on what a tool call does: a command's own description ("Run the unit tests"),
+    else the tool's verb and the file's name ("editing routing.py"). Never the command itself, nor a path's
+    folders: the phone shows it as it is."""
+    name = str(call.get("name", ""))
+    given = call.get("input") if isinstance(call.get("input"), dict) else {}
+    if name in ("Bash", "PowerShell"):
+        words = str(given.get("description") or "running a command")
+    else:
+        words = TOOL_WORDS.get(name, f"using {name}" if re.fullmatch(r"[A-Za-z_]{1,30}", name) else "using a tool")
+        path = given.get("file_path") or given.get("notebook_path")
+        if isinstance(path, str) and path and name in TOOL_WORDS:
+            words += " " + Path(path).name
+    words = " ".join(words.split())
+    return words[:60] + ("…" if len(words) > 60 else "")
+
+
+def claude_last_tool(uuid: str, home: Path | None = None) -> str:
+    """What Claude Code is asking to do in that chat, in tool_label's words: the oldest tool call of its latest
+    turn still without a result (of several called at once, the first waits on its answer first). Empty when the
+    log has none near its end."""
+    for log_file in ((home or Path.home()) / ".claude/projects").glob(f"*/{uuid}.jsonl"):
+        answered: set[str] = set()
+        waiting: dict | None = None
+        for entry in _backwards(log_file, most=1024 * 1024):
+            if entry.get("isSidechain"):  # a helper's own lines, in logs that kept them here
+                continue
+            content = (entry.get("message") or {}).get("content")
+            parts = [part for part in content if isinstance(part, dict)] if isinstance(content, list) else []
+            if entry.get("type") == "user":
+                results = [part for part in parts if part.get("type") == "tool_result"]
+                if not results and not entry.get("isMeta"):
+                    break  # the user's own prompt: the turn began here
+                answered.update(str(part.get("tool_use_id", "")) for part in results)
+            elif entry.get("type") == "assistant":
+                for part in reversed(parts):
+                    if part.get("type") == "tool_use" and str(part.get("id", "")) not in answered:
+                        waiting = part
+        return tool_label(waiting) if waiting else ""
+    return ""

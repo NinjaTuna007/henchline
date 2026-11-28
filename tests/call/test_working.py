@@ -10,6 +10,7 @@ import importlib.util
 
 from tests import sandbox  # first: a throwaway HOME
 from voice.state import Speaker
+from voice import pickup
 
 spec = importlib.util.spec_from_file_location("call_server_working", sandbox.REPO / "call/server.py")
 server = importlib.util.module_from_spec(spec)
@@ -89,9 +90,9 @@ class Claude(unittest.TestCase):
         self.assertEqual(server.claude_activity(claude_log(prompt(), busy)),
                          (True, "tool", "editing routing.py (+1 more)"))
         bash = {"name": "Bash", "input": {"command": "rm -rf x", "description": "Run tests"}}
-        self.assertEqual(server.tool_label(bash), "Run tests")
-        self.assertEqual(server.tool_label({"name": "Bash", "input": {"command": "ls"}}), "running a command")
-        self.assertEqual(server.tool_label({"name": "mcp__x__y", "input": {}}), "using mcp__x__y")
+        self.assertEqual(pickup.tool_label(bash), "Run tests")
+        self.assertEqual(pickup.tool_label({"name": "Bash", "input": {"command": "ls"}}), "running a command")
+        self.assertEqual(pickup.tool_label({"name": "mcp__x__y", "input": {}}), "using mcp__x__y")
 
     def test_unknown_session(self):
         self.assertIsNone(server.claude_working(Speaker("claude-_home_x", "claude", "x")))
