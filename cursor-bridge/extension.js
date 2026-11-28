@@ -26,6 +26,7 @@ const LINE = 4096;  // bytes: one short line is all a request about a chat ever 
 const TYPE_LINE = 1 << 20;  // bytes of a {"type"} request's line, which carries the words
 const RUN_LINE = 16384;  // bytes of a {"run"} request's line: one command
 const RUN_MOST = 2048;  // characters in that command
+const PROMPT_SETTLE = 2000;  // ms a shell may take to be back at its prompt after Ctrl+C
 const NOT_A_LINE = /[\x00-\x1f\x7f-\x9f]/;  // a command with any of these (a newline, a tab, ESC) isn't one plain line
 // Control characters a terminal or a TUI would act on instead of showing: C0 except tab and newline, DEL, and C1.
 // ESC above all: "ESC[201~" would end the paste early and type the rest as keys
@@ -161,9 +162,14 @@ async function runCommand(check) {
   // together with this command, and a vi-mode prompt is back in insert mode, so the line isn't taken as vi
   // commands. Cursor's own "run a command in a terminal" does the same
   terminal.sendText("\x03", false);
-  await pause(150);
-  why = shellWaiting(check);
-  if (why) return { ok: false, why: why + ": nothing was typed but Ctrl+C" };
+  // The shell redraws its prompt after Ctrl+C, and a prompt that runs programs (a git status) has them in its
+  // group for a moment: the line goes once the shell waits alone again, within PROMPT_SETTLE (+100 ms)
+  for (let waited = 0; ; waited += 100) {
+    await pause(100);
+    why = shellWaiting(check);
+    if (!why) break;
+    if (waited >= PROMPT_SETTLE) return { ok: false, why: why + ": nothing was typed but Ctrl+C" };
+  }
   terminal.sendText(check.text + "\r", false);
   return { ok: true };
 }

@@ -3,7 +3,7 @@
 // holds a terminal even while that window runs an older bridge that can't say. {"reload": true} runs Cursor's own
 // Developer: Reload Window there, so the window loads a newer Henchline bridge. Henchline asks only when nothing
 // in that window is working (no chat generating, no agent in its
-// terminals mid-turn). Nothing else is accepted. A first install starts in running windows without a reload, which
+// terminals at all). Nothing else is accepted. A first install starts in running windows without a reload, which
 // is why this is its own small extension: a window running an older bridge can be reloaded from outside.
 // The socket is only the user's (0700 folder, 0600 file): ~/.local/state/ptt/cursor-bridge/<pid>.reload, the same
 // pid as that window's bridge note (both run in the window's extension host).

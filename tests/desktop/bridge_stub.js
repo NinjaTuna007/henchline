@@ -202,7 +202,13 @@ function ask(sock, line) {
   sent.splice(0);
   proc(300, 300, 5000);
   assert.deepStrictEqual(sent, []);
-  // Something starts in it between the Ctrl+C and the command: the command isn't typed
+  // A prompt that runs a program in the shell's group for a moment after Ctrl+C: the line waits for it to end
+  const settling = runRequest({ ...idle, text: "ls" });
+  setTimeout(() => proc(480, 300, 6800, { ppid: 300, pgrp: 300, stdin: "pipe:[4]" }), 30);  // after the Ctrl+C
+  setTimeout(() => gone(480), 450);
+  assert.deepStrictEqual(await settling, { ok: true });
+  assert.deepStrictEqual(sent.splice(0), [["bash", "\x03"], ["bash", "ls\r"]]);
+  // Something starts in it after the Ctrl+C and stays: the command isn't typed
   const running = runRequest({ ...idle, text: "ls" });
   setTimeout(() => proc(300, 400, 5000), 20);
   said = await running;

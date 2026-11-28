@@ -14,11 +14,13 @@ after an update, a window keeps the old version until it is reloaded (restarting
 it). Henchline reloads it itself when it needs the new one, through a second, tiny extension installed with it
 (`reload/`, the reload helper: a first install, so it runs in open windows at once; it also lists its window's
 terminals, so the window holding one is known even under the older bridge). It reloads in the background, and only
-while nothing in that window is working: its terminals survive a reload (Cursor's persistent sessions, read from
-every settings file that can set them), Cursor's debugging port shows no chat generating, no chat was written to
-in the last minute, and no agent in that Cursor's terminals is in the middle of a turn (by its own log). Unsure
-counts as working; then the message is refused with the reason, and the next one checks again. You can always run
-**Developer: Reload Window** (Ctrl+Shift+P) yourself.
+while nothing in that window is working and nothing could be lost: Cursor's persistent terminal sessions are on
+(read from every settings file that can set them), Cursor's debugging port shows no chat generating, no chat was
+written to in the last minute, and no agent runs in that Cursor's terminals at all, idle or not: a reload doesn't
+always keep a terminal's processes (some come back as new shells), so it could end an agent and its session. So a
+window whose terminal holds the very agent a message is for is not reloaded by itself. Unsure counts as working;
+then the message is refused with the reason, and the next one checks again. You can always run **Developer:
+Reload Window** (Ctrl+Shift+P) yourself, once the agents in its terminals are done.
 
 ## How it works
 

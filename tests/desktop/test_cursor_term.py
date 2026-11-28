@@ -635,20 +635,20 @@ class Busy(ProcCase):
         with mock.patch("voice.desktop.cursor_cdp.generating", return_value=False):
             self.assertTrue(cursor_term.window_busy({"pid": 1, "workspace": "a", "folders": ["/w/none"]}))
 
-    def test_a_quiet_window_with_idle_terminals_may_reload(self):
+    def test_a_quiet_window_with_no_agent_in_its_terminals_may_reload(self):
         self.chat("/w/c", "22222222-2222-2222-2222-222222222222", 7 * 3600)
-        self.proc.cursor()
-        with mock.patch("voice.desktop.cursor_cdp.generating", return_value=False), \
-                mock.patch.object(cursor_term, "agent_busy", return_value="") as asked:
+        self.proc.cursor(front=SHELL)
+        self.proc.add(CLAUDE, SHELL, ["sleep", "9"], tty=TTY, tpgid=SHELL, start=6000, pgrp=CLAUDE)
+        with mock.patch("voice.desktop.cursor_cdp.generating", return_value=False):
             self.assertEqual(cursor_term.window_busy({"pid": 1, "workspace": "c", "folders": ["/w/c"]}), "")
-        asked.assert_called_once_with(CLAUDE, "claude")
 
-    def test_an_agent_mid_turn_in_any_terminal_is_working(self):
+    def test_any_agent_in_its_terminals_even_idle_keeps_it_from_reloading(self):
+        # A reload doesn't always keep a terminal's processes: it could end the agent and its session
         self.chat("/w/d", "44444444-4444-4444-4444-444444444444", 7 * 3600)
         self.proc.cursor()
-        with mock.patch("voice.desktop.cursor_cdp.generating", return_value=False), \
-                mock.patch.object(cursor_term, "agent_busy", return_value="a Claude in one of them is working"):
-            self.assertIn("Claude", cursor_term.window_busy({"pid": 1, "workspace": "c", "folders": ["/w/d"]}))
+        with mock.patch("voice.desktop.cursor_cdp.generating", return_value=False):
+            self.assertIn("a reload could end it",
+                          cursor_term.window_busy({"pid": 1, "workspace": "c", "folders": ["/w/d"]}))
 
     def test_no_reload_when_it_would_close_the_terminals(self):
         off = '{\n  // mine\n  "terminal.integrated.enablePersistentSessions": false\n}'
@@ -670,32 +670,6 @@ class Busy(ProcCase):
         (cursor_term.USER / "profiles/abc").mkdir(parents=True)
         self.addCleanup(shutil.rmtree, cursor_term.USER / "profiles")
         self.assertIn("profiles", cursor_term._terminals_close({"folders": []}))
-
-    def claude_log(self, *entries) -> None:
-        chat = "33333333-3333-3333-3333-333333333333"
-        where = self.home / ".claude/projects/p"
-        where.mkdir(parents=True, exist_ok=True)
-        log = where / f"{chat}.jsonl"
-        log.write_text("".join(json.dumps(e) + "\n" for e in entries))
-        then = time.time() - 60
-        os.utime(log, (then, then))
-        return chat
-
-    def test_claude_by_its_own_log(self):
-        prompt = {"type": "user", "message": {"role": "user", "content": "do it"}}
-        chat = self.claude_log(prompt)
-        with mock.patch.object(resume, "claude_record", return_value=chat):
-            self.assertIn("working", cursor_term.agent_busy(CLAUDE, "claude"))
-        self.claude_log(prompt, {"type": "assistant", "message": {"stop_reason": "end_turn"}})
-        with mock.patch.object(resume, "claude_record", return_value=chat):
-            self.assertEqual(cursor_term.agent_busy(CLAUDE, "claude"), "")
-        with mock.patch.object(resume, "claude_record", return_value=None):
-            self.assertTrue(cursor_term.agent_busy(CLAUDE, "claude"))  # unreadable: busy
-
-    def test_an_agent_it_can_not_read_is_working(self):
-        self.assertTrue(cursor_term.agent_busy(CLAUDE, "gemini"))
-        self.proc.cursor()
-        self.assertTrue(cursor_term.agent_busy(CLAUDE, "cursor"))  # no store open: unsure
 
 
 class Delivering(unittest.TestCase):

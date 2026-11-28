@@ -15,8 +15,9 @@ No screen is read back: the agent's own log says whether the words arrived (voic
 
 A window still running an older bridge is reloaded (Cursor's own Reload Window, run by Henchline's small reload
 helper extension in that window, which also says which terminals are its own: never keys), in the background, and
-only while nothing in it works: its terminals survive a reload, no Cursor chat generating, no agent in its Cursor's
-terminals mid-turn. Unsure counts as working.
+only while nothing in it works and nothing could be lost: persistent terminal sessions on, no Cursor chat
+generating, and no agent at all in its Cursor's terminals (a reload doesn't always keep a terminal's processes, so
+an idle agent would end too). Unsure counts as working.
 
 Separately, an agent on this computer may run one command line in a Cursor terminal whose shell is waiting at its
 prompt (`handsfree cursor-run`, run_line): the bridge checks right before writing that the shell itself is in front.
@@ -50,10 +51,6 @@ CHECKING_FOR = 60.0  # seconds a background reload's checks may take before anot
 BUSY_AGAIN = 30.0  # seconds a window found working counts as working before it is checked again
 CHAT_QUIET = 60.0  # seconds since a Cursor chat's transcript last changed before it counts as not working
 CHAT_RECENT = 6 * 3600.0  # chats touched in this long are looked up in Cursor's store
-AGENT_QUIET = 10.0  # seconds since an agent's log last changed before its log is read for the turn's end
-CURSOR_CLI_QUIET = 60.0  # the Cursor CLI's store, which says nothing readable about a turn: quiet this long
-CPU_SAMPLE = 1.5  # seconds the Cursor CLI's CPU time is watched; it draws its spinner while it works
-CPU_BUSY = 0.05  # share of one CPU over that time that counts as working
 
 RUN_MOST = 2048  # characters in one command line run in a terminal's shell (the bridge takes no more)
 NOT_A_LINE = re.compile(r"[\x00-\x1f\x7f-\x9f]")  # a newline, tab, ESC…: not one plain command line
@@ -731,9 +728,9 @@ def _workspace_file(label: str) -> Path | None:
 
 
 def _terminals_close(window: dict) -> str:
-    """A reload keeps a window's terminals and what runs in them (Cursor's persistent sessions, on by default);
-    with that setting off, it would end every agent in them. Read from every place it can be set; a place that
-    can't be told (a profile, an unknown workspace file) is unsure."""
+    """A reload is meant to keep a window's terminals and what runs in them (Cursor's persistent sessions, on by
+    default), but doesn't always (see _terminals_busy); with that setting off, it surely ends them. Read from
+    every place it can be set; a place that can't be told (a profile, an unknown workspace file) is unsure."""
     profiles = USER / "profiles"
     if profiles.is_dir() and any(profiles.iterdir()):
         return "Cursor has profiles, and I can't tell whether its terminals would survive a reload"
@@ -801,7 +798,9 @@ def _chats_busy(window: dict) -> str:
 
 
 def _terminals_busy(window: dict) -> str:
-    """Every agent under that Cursor's terminals (which window shows which can't be told before the reload)."""
+    """Any agent under that Cursor's terminals, idle or not (which window shows which can't be told before the
+    reload): a reload doesn't always keep a terminal's processes (2026-11-28, 3 of 5 idle shells were started
+    anew), and it would end that agent and the user's session in it."""
     table = _table()
     pid = window.get("pid")
     cursor = table.get(pid, 0) if isinstance(pid, int) else 0
@@ -817,126 +816,9 @@ def _terminals_busy(window: dict) -> str:
             continue
         seen.add(here)
         todo.extend(below.get(here, []))
-        agent = _agent(here)
-        if agent:
-            why = agent_busy(here, agent)
-            if why:
-                return why
-    return ""
-
-
-def agent_busy(pid: int, agent: str) -> str:
-    """Why that agent counts as working ("" when its own record says its turn is over)."""
-    if agent == "claude":
-        return _claude_busy(pid)
-    if agent == "codex":
-        return _codex_busy(pid)
-    if agent == "cursor":
-        return _cursor_cli_busy(pid)
-    return f"{agent} runs in one of its terminals, and I can't tell whether it is working"
-
-
-def _quiet(path: Path, seconds: float) -> bool:
-    try:
-        return time.time() - path.stat().st_mtime >= seconds
-    except OSError:
-        return True  # not there (yet): nothing written
-
-
-def _claude_busy(pid: int) -> str:
-    from voice import pickup, resume
-    chat = resume.claude_record(pid)
-    if not chat:
-        return "a Claude in one of its terminals can't be read"
-    logs = list((Path.home() / ".claude/projects").glob(f"*/{chat}.jsonl"))
-    if not logs:
-        return ""  # a new session that hasn't been sent anything
-    if len(logs) > 1:
-        return "a Claude in one of its terminals can't be read"
-    if not _quiet(logs[0], AGENT_QUIET):
-        return "a Claude in one of its terminals is working"
-    for entry in pickup._backwards(logs[0], most=16 * 1024 * 1024):
-        if entry.get("isSidechain"):
-            continue
-        kind, message = entry.get("type"), entry.get("message")
-        if kind == "system" and entry.get("subtype") in ("turn_duration", "stop_hook_summary"):
-            return ""
-        if kind == "assistant" and isinstance(message, dict) and message.get("stop_reason"):
-            return "" if message.get("stop_reason") != "tool_use" else "a Claude in one of its terminals is working"
-        if kind == "user" and isinstance(message, dict) and not entry.get("isMeta") \
-                and not entry.get("isCompactSummary"):
-            content = message.get("content")
-            text = content if isinstance(content, str) else " ".join(
-                str(p.get("text", "")) for p in content or [] if isinstance(p, dict) and p.get("type") == "text")
-            if "[Request interrupted by user" in text:
-                return ""
-            if not text.lstrip().startswith(("<local-command", "<command-name>", "<bash-")):
-                return "a Claude in one of its terminals is working"
-    return ""
-
-
-def _open_files(pid: int) -> list[str]:
-    try:
-        links = list((PROC / str(pid) / "fd").iterdir())
-    except OSError:
-        return []
-    found = []
-    for link in links:
-        with contextlib.suppress(OSError):
-            found.append(os.readlink(link))
-    return found
-
-
-def _codex_busy(pid: int) -> str:
-    from voice import pickup
-    rolls = [Path(f) for f in _open_files(pid) if re.search(r"/rollout-[^/]*\.jsonl$", f)]
-    if not rolls:
-        try:
-            folder = os.readlink(PROC / str(pid) / "cwd")
-        except OSError:
-            return "a Codex in one of its terminals can't be read"
-        newest = sorted((Path.home() / ".codex/sessions").glob("*/*/*/rollout-*.jsonl"),
-                        key=lambda p: p.stat().st_mtime if p.exists() else 0.0, reverse=True)[:30]
-        for roll in newest:
-            try:
-                with roll.open("rb") as f:
-                    meta = json.loads(f.readline(1024 * 1024) or b"{}")
-            except (OSError, ValueError):
-                continue
-            if isinstance(meta, dict) and str((meta.get("payload") or {}).get("cwd", "")) == folder:
-                rolls = [roll]
-                break
-    if len(rolls) != 1:
-        return "a Codex in one of its terminals can't be read"
-    if not _quiet(rolls[0], AGENT_QUIET):
-        return "a Codex in one of its terminals is working"
-    for entry in pickup._backwards(rolls[0]):
-        event = (entry.get("payload") or {}).get("type") if entry.get("type") == "event_msg" else None
-        if event == "task_started":
-            return "a Codex in one of its terminals is working"
-        if event in ("task_complete", "turn_aborted"):
-            return ""
-    return ""
-
-
-def _cpu(pid: int) -> int:
-    return _field(pid, 11) + _field(pid, 12)  # utime + stime, in clock ticks
-
-
-def _cursor_cli_busy(pid: int) -> str:
-    """The Cursor CLI's store says nothing readable about a turn: it must have been quiet a while, and the CLI
-    itself nearly idle (it redraws its spinner while it works)."""
-    stores = [Path(f) for f in _open_files(pid) if f.endswith("/store.db")]
-    if len(stores) != 1:
-        return "a Cursor CLI in one of its terminals can't be read"
-    store = stores[0]
-    if not all(_quiet(Path(f"{store}{end}"), CURSOR_CLI_QUIET) for end in ("", "-wal", "-journal")):
-        return "a Cursor CLI in one of its terminals is working"
-    before = _cpu(pid)
-    time.sleep(CPU_SAMPLE)
-    used = (_cpu(pid) - before) / os.sysconf("SC_CLK_TCK")
-    if used / CPU_SAMPLE >= CPU_BUSY:
-        return "a Cursor CLI in one of its terminals is working"
+        if _agent(here):
+            return ("an agent runs in one of its Cursor's terminals, and a reload could end it (once it's done, "
+                    "Developer: Reload Window in that window loads the new bridge)")
     return ""
 
 
