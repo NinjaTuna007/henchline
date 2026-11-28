@@ -1856,7 +1856,7 @@ class MainActivity : Activity() {
         val session = current
         if (session.isEmpty() || Files.origin(this) == null) return
         if (workingOf != session) {
-            workingOf = session; showWorking(null); showWorkingBubble("", ""); showHelpers(null, null)
+            workingOf = session; showWorking(null); showWorkingBubble("", ""); showHelpers(null, null); showQuestion(null)
         }
         // This is also the phone-open heartbeat for a delegated child. Ask independently: working status may wait
         // behind a busy agent for up to a minute, while end safety needs this refresh every few seconds.
@@ -1873,6 +1873,7 @@ class MainActivity : Activity() {
             }
             showWorkingBubble(answer.optString("doing"), answer.optString("label"), animate = true)
             showWorkflowStrip(answer.optJSONObject("workflow"))
+            showQuestion(answer.optJSONObject("asking"))
         }
     }
 
@@ -2140,6 +2141,99 @@ class MainActivity : Activity() {
             val at = workingRow?.takeIf { it.parent === chat }?.let { chat.indexOfChild(it) } ?: chat.childCount
             chat.addView(row, at, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
             chatDown(smooth = true)
+        }
+    }
+
+    // --- Claude's question: a permission prompt on its screen, answered here with Yes or No ----------------------
+    // The words typed meanwhile wait on the laptop and go in once it is answered, here or there. Only this card
+    // answers it: no message is ever typed into the prompt.
+
+    private var questionRow: View? = null
+    private var questionTitle: TextView? = null
+    private var questionChoices: LinearLayout? = null
+    private var answering = false
+    private var questionAsked: Any? = null  // which question the card shows: sent back, so a Yes never answers another
+
+    private fun showQuestion(asking: JSONObject?) {
+        if (asking == null) {
+            questionRow?.let { (it.parent as? android.view.ViewGroup)?.removeView(it) }
+            questionRow = null; answering = false
+            return
+        }
+        // Yes and No only for a question it names (asked): another is answered on the laptop
+        val permission = asking.optString("kind") == "permission" && !asking.isNull("asked")
+        if (questionRow == null) {
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setBackgroundResource(R.drawable.bubble_agent)
+                setPadding(dp(14), dp(10), dp(14), dp(10))
+            }
+            questionTitle = TextView(this).apply { setTextColor(getColor(R.color.text)); textSize = 15f }
+            card.addView(questionTitle)
+            questionChoices = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.END }
+            card.addView(questionChoices, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
+            questionRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.START or Gravity.BOTTOM
+                setPadding(0, dp(4), 0, dp(4))
+                addView(ImageView(this@MainActivity).apply { setImageResource(avatarOf(current)) },
+                    LinearLayout.LayoutParams(dp(28), dp(28)).apply { marginEnd = dp(8) })
+                addView(card, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            }
+        }
+        val what = asking.optString("what")
+        questionAsked = if (asking.isNull("asked")) null else asking.opt("asked")
+        val title = if (permission) "Asks your permission" + (if (what.isEmpty()) "" else ": $what") +
+            "\nYour messages wait up to 10 minutes for your answer." +
+            (if (asking.optBoolean("enter")) "\nYes picks the choice highlighted on its screen." else "")
+        else "Waits for your answer to a question on ${HostPush.computerName(this)}'s screen. " +
+            "Your messages wait up to 10 minutes for it."
+        if (questionTitle?.text?.toString() != title) {
+            questionTitle?.text = title
+            questionRow?.contentDescription = title
+        }
+        val choices = questionChoices!!
+        if (!permission) choices.visibility = View.GONE
+        else if (choices.childCount == 0 || choices.visibility != View.VISIBLE) {
+            choices.removeAllViews(); choices.visibility = View.VISIBLE
+            fun choice(words: String, solid: Boolean, answer: String) = android.widget.Button(this).apply {
+                text = words; isAllCaps = false; textSize = 16f; stateListAnimator = null
+                setTextColor(getColor(if (solid) R.color.navy else R.color.cyan))
+                background = android.graphics.drawable.GradientDrawable().apply {
+                    cornerRadius = dp(18).toFloat()
+                    if (solid) setColor(getColor(R.color.cyan)) else setStroke(dp(1), getColor(R.color.cyan))
+                }
+                contentDescription = "$words: answer Claude's permission question"
+                setOnClickListener { answerQuestion(answer) }
+            }
+            choices.addView(choice("No", false, "no"), LinearLayout.LayoutParams(dp(88), dp(44)))
+            choices.addView(choice("Yes", true, "yes"), LinearLayout.LayoutParams(dp(88), dp(44)).apply { marginStart = dp(8) })
+        }
+        // Above the flow strip and the working bubble, which stay the last rows
+        val row = questionRow!!
+        if (row.parent !== chat) {
+            val below = listOfNotNull(flowRow, workingRow).filter { it.parent === chat }.minOfOrNull { chat.indexOfChild(it) }
+            chat.addView(row, below ?: chat.childCount,
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+            row.performHapticFeedback(android.view.HapticFeedbackConstants.CONFIRM)
+            chatDown(smooth = true)
+        }
+    }
+
+    private fun answerQuestion(answer: String) {
+        val session = current.ifEmpty { return }
+        val asked = questionAsked ?: return
+        if (answering) return
+        answering = true
+        questionChoices?.let { c -> for (i in 0 until c.childCount) c.getChildAt(i).isEnabled = false }
+        ask("/chat/answer", JSONObject().put("session", session).put("answer", answer).put("asked", asked)) { reply ->
+            answering = false
+            questionChoices?.let { c -> for (i in 0 until c.childCount) c.getChildAt(i).isEnabled = true }
+            if (reply.optBoolean("ok")) {
+                if (session == current) showQuestion(null)
+                pollWorking()
+            } else android.widget.Toast.makeText(this, reply.optString("note").ifEmpty { "Not answered" },
+                android.widget.Toast.LENGTH_LONG).show()
         }
     }
 

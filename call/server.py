@@ -2978,8 +2978,51 @@ async def chat_working(request: web.Request) -> web.Response:
     # "taken_at": when each was taken in, so only the agent's lines after it count as its answer (blue)
     # A workflow running in that Claude session: the strip at the bottom of its chat
     flow = await loop.run_in_executor(None, workflows.live, session) if target and target.agent == "claude" else None
+    asking = await loop.run_in_executor(None, question_of, target) if target and target.agent == "claude" else None
     return web.json_response({"working": working, "doing": doing if working else "", "label": label if working else "",
-                              "taken": list(taken), "taken_at": taken, "workflow": flow})
+                              "taken": list(taken), "taken_at": taken, "workflow": flow, "asking": asking})
+
+
+def question_of(target: Speaker) -> dict | None:
+    """What a Claude in a terminal waits on the user to answer on its screen, for the chat's question card:
+    {"kind": "permission" (Yes and No answer it from the phone) | "dialog" (only on the laptop), "what": its tool
+    in tool_label's words, "asked": which question (its record's statusUpdatedAt, sent back with the answer),
+    "enter": true in a Cursor terminal, where Yes is Enter on the highlighted choice}. None when it asks nothing."""
+    if target.in_editor or not target.tab:
+        return None
+    from voice import resume
+    from voice.desktop import cursor_term
+    pid = routing.claude_pid(target, target.tab)
+    record = resume.claude_session(pid) if pid else None
+    waiting = resume.claude_waiting(pid, record) if record else ""
+    if not waiting:
+        return None
+    if waiting != "permission prompt":
+        return {"kind": "dialog", "what": ""}
+    return {"kind": "permission", "what": pickup.claude_last_tool(str(record.get("sessionId") or "")),
+            "asked": record.get("statusUpdatedAt"), "enter": target.tab.owner == cursor_term.OWNER}
+
+
+async def chat_answer(request: web.Request) -> web.Response:
+    """The chat's question card: the user's Yes or No to the permission prompt on that Claude's screen, pressed
+    there for them (routing.answer_question). Only this route answers one: no message, report or reminder does.
+    {session, "answer": "yes" | "no", "asked": question_of's "asked"} → {"ok": true} or {"note": why not}"""
+    trusted(request)
+    try:
+        message = await request.json()
+        session, answer, asked = str(message.get("session", "")), str(message.get("answer", "")), message.get("asked")
+    except (ValueError, AttributeError):
+        raise web.HTTPBadRequest(text="expected JSON")
+    if answer not in ("yes", "no"):
+        return web.json_response({"note": "Answer yes or no."}, status=400)
+    target = next((s for s in recent_speakers() if s.session == session), None)
+    if target is None:
+        return web.json_response({"note": f"That agent isn't known to {own_name()}."}, status=404)
+    if asked is None:  # never a Yes to whichever question is up by then: only to the one the phone showed
+        return web.json_response({"note": "That question can't be told apart: answer it on the laptop."}, status=400)
+    why = await asyncio.get_running_loop().run_in_executor(None, routing.answer_question, target, answer == "yes",
+                                                           asked)
+    return web.json_response({"note": why}, status=409) if why else web.json_response({"ok": True})
 
 
 async def crew_stop(request: web.Request) -> web.Response:
@@ -3863,6 +3906,7 @@ def main() -> int:
     app.router.add_post("/crew/new", crew_new)
     app.router.add_post("/crew/end", crew_end)
     app.router.add_post("/crew/stop", crew_stop)
+    app.router.add_post("/chat/answer", chat_answer)
     app.router.add_get("/chat/thoughts", chat_thoughts)
     app.router.add_get("/chat/working", chat_working)
     app.router.add_get("/crew/models", crew_models)

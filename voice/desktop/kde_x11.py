@@ -105,6 +105,10 @@ class Konsole(AnyTerminal):
         """Escape, sent to the tab as Konsole sends text: no window raised, no key pressed."""
         return qdbus_ok(tab.owner, tab.address, "sendText", "\x1b")
 
+    def approve(self, tab: Tab) -> bool:
+        """The key "1" ("1. Yes"), sent the same way."""
+        return qdbus_ok(tab.owner, tab.address, "sendText", "1")
+
     def only_a_shell(self, window: Window) -> bool:
         if not window.is_app("konsole"):
             return super().only_a_shell(window)  # another terminal: its one shell child's foreground job

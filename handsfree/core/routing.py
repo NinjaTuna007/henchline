@@ -747,15 +747,22 @@ def with_ears(tag: str, heard: Heard, ear: Ears, said_at: float | None = None) -
 _unrecorded: set[int] = set()  # Claude processes logged once as having no record of their own
 
 
-def claude_asking(speaker: Speaker, tab: Tab) -> str:
-    """Why nothing may be typed to this Claude now, in words for the user: it waits on its screen for an answer,
-    by its own record (resume.claude_waiting). Empty when it doesn't, or it isn't a Claude. Without a record it
-    is typed to as before; that is logged once per process, so a changed record format shows in the log."""
+def claude_pid(speaker: Speaker, tab: Tab) -> int:
+    """The Claude process behind a speaker: its own while it lives (deliver_words has checked it is the tab's),
+    else the agent in that tab now. 0: none."""
+    alive = bool(speaker.pid) and started(speaker.pid) == speaker.born
+    return speaker.pid if alive else desktop().terminals.agent_pid(tab)
+
+
+def claude_question(speaker: Speaker, tab: Tab) -> str:
+    """What this Claude waits on the user to answer on its screen, said for the user ("Claude is asking your
+    permission on its screen (Run tests)"), by its own record (resume.claude_waiting). Empty when it waits on
+    nothing, or it isn't a Claude. Without a record it is typed to as before; that is logged once per process, so a
+    changed record format shows in the log."""
     if speaker.agent != "claude":
         return ""
     from voice import pickup, resume
-    alive = bool(speaker.pid) and started(speaker.pid) == speaker.born
-    pid = speaker.pid if alive else desktop().terminals.agent_pid(tab)
+    pid = claude_pid(speaker, tab)
     if not pid:
         return ""
     record = resume.claude_session(pid)
@@ -766,17 +773,176 @@ def claude_asking(speaker: Speaker, tab: Tab) -> str:
     if not waiting:
         return ""
     if waiting != "permission prompt":
-        return (f"Claude is waiting on its screen for an answer ({waiting}), so I didn't type that: the Enter would "
-                "answer it. Answer it on the laptop first, then send it again.")
+        return "Claude is waiting for your answer to a question on its screen"
     chat = str(record.get("sessionId") or "")
     tool = pickup.claude_last_tool(chat) if chat else ""
-    return (f"Claude is asking your permission on its screen{f' ({tool})' if tool else ''}, so I didn't type that: "
-            "the Enter would answer it. Answer it on the laptop first, then send it again.")
+    return f"Claude is asking your permission on its screen{f' ({tool})' if tool else ''}"
+
+
+def claude_asking(speaker: Speaker, tab: Tab) -> str:
+    """Why nothing may be typed to this Claude now (claude_question), as a refusal for the user. Empty when it
+    asks nothing."""
+    question = claude_question(speaker, tab)
+    return (f"{question}, so I didn't type that: the Enter would answer it. Answer it on the laptop first, then send "
+            "it again.") if question else ""
+
+
+HOLD_FOR = 600.0  # seconds held words wait for the agent's question to be answered before they are dropped
+HOLD_EVERY = 1.0  # seconds between looks at a held agent's record
+HOLD_TRIES = 3  # failed looks at one held item (an exception) before it is dropped
+
+
+class Held:
+    """The user's words for a Claude that was asking on its screen: deliver_words' arguments, tried again. Kept
+    in this process's memory only: a restart of its service loses them (they were told "for up to 10 minutes"),
+    and words held in the call server don't wait behind hands-free words held in the hands-free service."""
+
+    def __init__(self, speaker: Speaker, at: float, words: dict) -> None:
+        self.speaker, self.at, self.words, self.failures, self.sent = speaker, at, words, 0, False
+
+
+_held: list[Held] = []
+_held_lock = threading.Lock()
+_holder: threading.Thread | None = None
+
+
+def held(item: Held) -> None:
+    """Kept until its Claude is answered (then typed, in the order said), gone, or HOLD_FOR passes (dropped and
+    the user told). One thread per process watches them while any are held."""
+    global _holder
+    with _held_lock:
+        if not _held and _holder is None and not _farewell:
+            import atexit
+            atexit.register(_drop_all)  # a service stopping cleanly tells the user what it was still holding
+            _farewell.append(True)
+        _held.append(item)
+        if _holder is None:
+            _holder = threading.Thread(target=_hold, name="held-words", daemon=True)
+            _holder.start()
+
+
+_farewell: list[bool] = []  # the exit handler is registered once
+
+
+def _drop_all() -> None:
+    with _held_lock:
+        waiting = list(_held)
+        _held.clear()
+    for item in waiting:
+        _dropped(item, "Henchline was stopped or restarted")
+
+
+def holding(session: str) -> bool:
+    """Words for that session wait in this process to go in once its question is answered."""
+    with _held_lock:
+        return any(item.speaker.session == session for item in _held)
+
+
+def _forget(item: Held) -> None:
+    with _held_lock:
+        _held[:] = [other for other in _held if other is not item]  # by identity: place() updates its speaker
+
+
+def _dropped(item: Held, why: str) -> None:
+    """Held words given up, and the user told why: out loud (unless away), and on the phone when they came from
+    it (a text, a voice message, a share, or the call)."""
+    words = " ".join(str(item.words["text"]).split())
+    log(HANDSFREE_LOG, f"held words for {item.speaker.session[:24]} dropped: {why}")
+    note = f"I didn't send your words to Claude: {why}. They were: {words[:200]}"
+    if not (AWAY.exists() and not in_call()):
+        say(note)
+    if item.words["heard"] in (*PHONE, *CALLED, *ON_THE_CALL):
+        subprocess.Popen([sys.executable, str(Path(__file__).resolve().parents[1] / "handsfree.py"), "text",
+                          "--from", "Henchline", note], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def _look(item: Held) -> bool:
+    """One look at a held item: True when it is finished with (typed, or dropped with the user told)."""
+    speaker, tab = item.speaker, item.speaker.tab
+    if not tab or not claude_pid(speaker, tab):
+        _dropped(item, "it stopped running")
+        return True
+    if time.time() - item.at > HOLD_FOR:
+        _dropped(item, f"its question wasn't answered within {HOLD_FOR // 60:.0f} minutes")
+        return True
+    if claude_question(speaker, tab):
+        return False
+    item.sent = True  # from here it may be typed: a failure after this is never tried again
+    got = deliver_words(**item.words, hold=False)
+    if got.refusal is Refusal.AGENT_ASKING:  # it asked again in between: still held
+        return False
+    if got:
+        log(HANDSFREE_LOG, f"held words for {speaker.session[:24]}: typed")
+    else:
+        _dropped(item, f"it couldn't be typed after the answer ({got.why})")
+    return True
+
+
+def _hold() -> None:
+    global _holder
+    while True:
+        time.sleep(HOLD_EVERY)
+        with _held_lock:
+            waiting = list(_held)
+            if not waiting:
+                _holder = None  # under the lock: the next held() starts another thread
+                return
+        stuck: set[str] = set()  # sessions whose earlier words still wait: later ones keep their place behind
+        for item in waiting:
+            if item.speaker.session in stuck:
+                continue
+            try:
+                done = _look(item)
+            except Exception as error:  # noqa: BLE001 - the thread must outlive one bad look, or all words strand
+                item.failures += 1
+                log(HANDSFREE_LOG, f"held words for {item.speaker.session[:24]}: look failed ({error!r})")
+                done = item.failures >= HOLD_TRIES or item.sent
+                if done:
+                    try:
+                        _dropped(item, "something went wrong as it was typed, so it may or may not have arrived"
+                                 if item.sent else "something went wrong while it waited")
+                    except Exception:  # noqa: BLE001
+                        pass
+            if done:
+                _forget(item)
+            else:
+                stuck.add(item.speaker.session)
+
+
+def answer_question(speaker: Speaker, yes: bool, asked: object) -> str:
+    """The user's Yes or No, from the phone, to the permission prompt on that Claude's screen: "1" (Enter in a
+    Cursor terminal, whose bridge sends no other key: the highlighted choice) for Yes, Escape for No.
+    asked: the question the phone showed (its record's statusUpdatedAt, from question_of); another one up now is
+    not answered. The record is read again just before the key; a question answered on the laptop in the moment
+    between is the accepted race (then Yes types a stray "1", No's Escape stops the tool just allowed).
+    "" when answered, else why not."""
+    from voice import resume
+    tab = speaker.tab
+    if speaker.agent != "claude" or speaker.in_editor or not tab:
+        return "Only a Claude in a terminal can be answered from here."
+    pid = claude_pid(speaker, tab)
+    terminals = desktop().terminals
+    if not pid or terminals.agent_pid(tab) != pid:
+        return "Another program is in that terminal now, so nothing was pressed."
+    record = resume.claude_session(pid)
+    if not record or resume.claude_waiting(pid, record) != "permission prompt":
+        return "Claude isn't asking for permission any more."
+    if record.get("statusUpdatedAt") != asked:
+        return "Claude asks something else now: look again before answering."
+    if not (terminals.approve(tab) if yes else terminals.interrupt(tab)):
+        return "I couldn't press the key in that terminal."
+    log(HANDSFREE_LOG, f"answered claude {pid}'s permission prompt from the phone: {'yes' if yes else 'no'}")
+    for _ in range(20):  # it leaves "waiting" at once; a next question would be a new statusUpdatedAt
+        time.sleep(0.25)
+        now = resume.claude_session(pid)
+        if not now or now.get("status") != "waiting" or now.get("statusUpdatedAt") != record.get("statusUpdatedAt"):
+            return ""
+    return "I pressed it, but Claude still shows the question."
 
 
 def deliver_words(text: str, heard: Heard, to: Speaker | None = None, urgent: bool = False,
                   extra: str = "", sender: str | None = None, before: str = "", ear: Ears = Ears.LAPTOP,
-                  said_at: float | None = None) -> Delivery:
+                  said_at: float | None = None, hold: bool = True) -> Delivery:
     """Type the words, tagged with how they were heard, to `to`, or else to the agent that spoke last. When it
     can't, says why out loud and returns the reason, for the phone to show too. urgent: the phone's
     "send now" (held send button): the agent's work is interrupted first, so the words reach it at once instead of
@@ -784,7 +950,9 @@ def deliver_words(text: str, heard: Heard, to: Speaker | None = None, urgent: bo
     sender: the words are a reminder an agent (or a script, "") set, not the user: tagged with who set it and never
     typed as a slash command, so one agent can't run another's commands or pass for the user. ear: Ears.PHONE when
     the phone transcribed a turn on a call: "[hands-free · call · phone ears]" (no tone marks, names may be
-    misheard). said_at: a turn the phone kept through a dropped line, delivered late: "· late, said 14:05"."""
+    misheard). said_at: a turn the phone kept through a dropped line, delivered late: "· late, said 14:05".
+    hold: the user's own words for a Claude asking on its screen wait (held) and go in once it is answered;
+    False when they are that waiting itself, tried again."""
     from voice import chains
     from voice.desktop import typeable
     # No control characters from anywhere (a shared web page, a child's report, a reminder): an ESC or a carriage
@@ -876,7 +1044,21 @@ def deliver_words(text: str, heard: Heard, to: Speaker | None = None, urgent: bo
     # Cursor terminal's bridge pastes and presses Enter in one go) is not caught.
     if asking := claude_asking(speaker, tab):
         log(HANDSFREE_LOG, f"claude in {tab.address} is asking on its screen: not typed")
-        return refuse(Refusal.AGENT_ASKING, asking, quiet)
+        if quiet or sender is not None or not hold:  # a reminder or a report never waits to go in after an answer
+            return refuse(Refusal.AGENT_ASKING, asking, quiet)
+        # Never "send now" once answered: its Escape would stop the tool the user just allowed
+        held(Held(speaker, time.time(), dict(text=text, heard=heard, to=speaker, urgent=False, extra=extra,
+                                                before=before, ear=ear, said_at=said_at)))
+        note = f"{claude_question(speaker, tab) or 'Claude is asking on its screen'}. Your words go in once it's " \
+            f"answered, on the phone or the laptop, if that is within {HOLD_FOR // 60:.0f} minutes."
+        if not (AWAY.exists() and not in_call()):
+            say(note)
+        return Delivery.done(note)
+    if hold and not quiet and sender is None and holding(speaker.session):
+        # Its question was just answered, but earlier words still wait to go in: these keep their place after them
+        held(Held(speaker, time.time(), dict(text=text, heard=heard, to=speaker, urgent=False, extra=extra,
+                                                before=before, ear=ear, said_at=said_at)))
+        return Delivery.done("Your earlier words go in first; these follow them.")
     # Not twice within 2 s: a second Escape opens the agent's history picker (Claude) or edits the last message
     # (Codex), and the words would land there. Cursor is steered after the words are typed, not stopped.
     if urgent and not (speaker.agent == "cursor" and not speaker.in_editor) and time.time() - _interrupted.get(tab.address, 0.0) > 2 and desktop().terminals.interrupt(tab):

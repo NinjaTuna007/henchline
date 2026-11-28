@@ -456,6 +456,13 @@ class WithTmux(Terminals):
         done = tmux("send-keys", "-t", tab.address, "Escape")
         return bool(done and done.returncode == 0)
 
+    def approve(self, tab: Tab) -> bool:
+        if tab.owner != OWNER:
+            return self.inner.approve(tab)
+        # The key "1", which picks "1. Yes" wherever the highlight is (a pasted "1" is ignored there: measured)
+        done = tmux("send-keys", "-t", tab.address, "-l", "1")
+        return bool(done and done.returncode == 0)
+
     def agent_pid(self, tab: Tab) -> int:
         if tab.owner != OWNER:
             return self.inner.agent_pid(tab)

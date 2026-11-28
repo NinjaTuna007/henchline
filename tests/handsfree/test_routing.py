@@ -499,7 +499,7 @@ class Refusals(unittest.TestCase):
 class AskingOnItsScreen(unittest.TestCase):
     """A Claude at a permission prompt gets nothing typed: the words' Enter would answer "1. Yes"."""
 
-    def deliver(self, waiting: str, urgent: bool = False, agent: str = "claude", born: int = 7):
+    def deliver(self, waiting: str, urgent: bool = False, agent: str = "claude", born: int = 7, hold: bool = True):
         speaker = routing.Speaker(f"{agent}-asking", agent, "henchline", Tab("tmux", "%1"), pid=4242, born=born)
         terms = mock.Mock()
         terms.agent_running.return_value = True
@@ -514,10 +514,12 @@ class AskingOnItsScreen(unittest.TestCase):
                 mock.patch("voice.resume.claude_waiting", self.waiting), \
                 mock.patch("voice.resume.claude_session", return_value={"sessionId": "abc"}), \
                 mock.patch("voice.pickup.claude_last_tool", return_value="Run tests"):
-            return routing.deliver_words("yes go on", routing.Heard.TEXTED, to=speaker, urgent=urgent), terms
+            return routing.deliver_words("yes go on", routing.Heard.TEXTED, to=speaker, urgent=urgent,
+                                         hold=hold), terms
 
     def test_held_with_what_it_asks(self):
-        got, terms = self.deliver("permission prompt", urgent=True)
+        with mock.patch.object(routing, "held"):
+            got, terms = self.deliver("permission prompt", urgent=True, hold=False)
         self.assertFalse(got)
         self.assertIs(got.refusal, routing.Refusal.AGENT_ASKING)
         self.assertIn("asking your permission on its screen (Run tests)", got.why)
@@ -526,12 +528,12 @@ class AskingOnItsScreen(unittest.TestCase):
         terms.interrupt.assert_not_called()  # "send now"'s Escape would answer it "no"
 
     def test_another_dialog_is_held_too(self):
-        got, terms = self.deliver("dialog open")
+        got, terms = self.deliver("dialog open", hold=False)
         self.assertIs(got.refusal, routing.Refusal.AGENT_ASKING)
         terms.type_line.assert_not_called()
 
     def test_the_tabs_agent_is_asked_when_the_speakers_process_is_gone(self):
-        got, terms = self.deliver("permission prompt", born=3)  # its pid now names another process
+        got, terms = self.deliver("permission prompt", born=3, hold=False)  # its pid now names another process
         self.assertIs(got.refusal, routing.Refusal.AGENT_ASKING)
         self.assertEqual(self.waiting.call_args.args[0], 5151)
 
@@ -544,6 +546,162 @@ class AskingOnItsScreen(unittest.TestCase):
         got, terms = self.deliver("")
         self.assertTrue(got)
         terms.type_line.assert_called_once()
+
+    def test_the_users_words_wait_and_say_so(self):
+        with mock.patch.object(routing, "held") as held:
+            got, terms = self.deliver("permission prompt", urgent=True)
+        self.assertTrue(got)
+        self.assertIn("go in once it's answered", got.why)
+        terms.type_line.assert_not_called()
+        kept = held.call_args.args[0]
+        self.assertEqual(kept.words["text"], "yes go on")
+        self.assertFalse(kept.words["urgent"])  # its Escape would stop the tool the user just allowed
+
+    def test_a_reminder_or_report_never_waits(self):
+        speaker = routing.Speaker("claude-asking", "claude", "henchline", Tab("tmux", "%1"), pid=4242, born=7)
+        terms = mock.Mock()
+        terms.agent_running.return_value = True
+        terms.agent_pid.return_value = 4242
+        with mock.patch.object(routing, "place", return_value=""), \
+                mock.patch.object(routing, "started", return_value=7), \
+                mock.patch.object(routing, "desktop", return_value=mock.Mock(terminals=terms)), \
+                mock.patch.object(routing, "claude_asking", return_value="Claude is asking, so I didn't type that"), \
+                mock.patch.object(routing, "held") as held:
+            got = routing.deliver_words("dryer done", routing.Heard.SCHEDULED, to=speaker)
+            report = routing.deliver_words("[henchline · report · from kid] done", routing.Heard.SCHEDULED, to=speaker)
+        self.assertIs(got.refusal, routing.Refusal.AGENT_ASKING)
+        self.assertIs(report.refusal, routing.Refusal.AGENT_ASKING)
+        held.assert_not_called()
+        terms.type_line.assert_not_called()
+
+
+class HeldWords(unittest.TestCase):
+    """Held words go in once the question is answered, in order; dropped when the agent stops or time runs out."""
+
+    def setUp(self):
+        self.speaker = self.speaker_for("claude-held")
+        routing._held.clear()
+        self.addCleanup(routing._held.clear)
+
+    @staticmethod
+    def speaker_for(session):
+        return routing.Speaker(session, "claude", "henchline", Tab("tmux", "%1"), pid=4242, born=7)
+
+    def item(self, text, at=None, speaker=None):
+        speaker = speaker or self.speaker
+        return routing.Held(speaker, at or time.time(), dict(text=text, heard=routing.Heard.TEXTED, to=speaker,
+                                                             urgent=False))
+
+    def look_once(self, asking=lambda speaker: "", pid=4242, delivery=None, rounds=1):
+        """_hold's loop for `rounds` passes (its sleep raises to end it), with the world mocked."""
+        typed = []
+
+        def deliver(**kw):
+            typed.append(kw["text"])
+            return routing.Delivery.done() if delivery is None else delivery
+        passes = iter(range(rounds))
+
+        def sleep(_):
+            if next(passes, None) is None:
+                raise StopIteration
+        with mock.patch.object(routing.time, "sleep", side_effect=sleep), \
+                mock.patch.object(routing, "claude_pid", return_value=pid), \
+                mock.patch.object(routing, "claude_question", side_effect=lambda speaker, tab: asking(speaker)), \
+                mock.patch.object(routing, "deliver_words", side_effect=deliver), \
+                mock.patch.object(routing, "_dropped") as dropped:
+            try:
+                routing._hold()
+            except StopIteration:
+                pass
+        return typed, dropped
+
+    def test_typed_in_order_once_answered(self):
+        routing._held.extend([self.item("first"), self.item("second")])
+        typed, dropped = self.look_once()
+        self.assertEqual(typed, ["first", "second"])
+        dropped.assert_not_called()
+        self.assertEqual(routing._held, [])
+
+    def test_a_session_still_asking_keeps_its_words_while_another_goes_in(self):
+        other = self.speaker_for("claude-other")
+        routing._held.extend([self.item("waits"), self.item("behind it"), self.item("free", speaker=other)])
+        typed, _ = self.look_once(asking=lambda speaker: "asking" if speaker.session == "claude-held" else "")
+        self.assertEqual(typed, ["free"])
+        self.assertEqual([item.words["text"] for item in routing._held], ["waits", "behind it"])
+
+    def test_dropped_when_the_agent_is_gone_or_too_late_or_not_typed(self):
+        routing._held.append(self.item("gone"))
+        typed, dropped = self.look_once(pid=0)
+        self.assertEqual(typed, [])
+        self.assertIn("stopped running", dropped.call_args.args[1])
+        routing._held.append(self.item("late", at=time.time() - routing.HOLD_FOR - 1))
+        typed, dropped = self.look_once()
+        self.assertIn("wasn't answered", dropped.call_args.args[1])
+        routing._held.append(self.item("refused"))
+        typed, dropped = self.look_once(delivery=routing.Delivery.refused(routing.Refusal.TERMINAL_GONE, "gone"))
+        self.assertIn("couldn't be typed", dropped.call_args.args[1])  # the phone was promised them: told
+        self.assertEqual(routing._held, [])
+
+    def test_survives_a_failing_look_and_drops_it_after_a_few(self):
+        routing._held.append(self.item("cursed"))
+
+        def asking(speaker):
+            raise OSError("tmux went away")
+        typed, dropped = self.look_once(asking=asking, rounds=routing.HOLD_TRIES)
+        self.assertIn("went wrong", dropped.call_args.args[1])
+        self.assertEqual(routing._held, [])
+        self.assertIsNone(routing._holder)
+
+    def test_new_words_queue_behind_held_ones(self):
+        routing._held.append(self.item("first"))
+        terms = mock.Mock()
+        terms.agent_running.return_value = True
+        terms.agent_pid.return_value = 4242
+        with mock.patch.object(routing, "place", return_value=""), \
+                mock.patch.object(routing, "started", return_value=7), \
+                mock.patch.object(routing, "desktop", return_value=mock.Mock(terminals=terms)), \
+                mock.patch.object(routing, "claude_asking", return_value=""), \
+                mock.patch.object(routing, "held") as held:
+            got = routing.deliver_words("second", routing.Heard.TEXTED, to=self.speaker)
+        self.assertTrue(got)
+        self.assertEqual(held.call_args.args[0].words["text"], "second")
+        terms.type_line.assert_not_called()
+
+
+class AnsweringFromThePhone(unittest.TestCase):
+    """The phone's Yes or No presses its key only for the question it showed, still up in Claude's own record."""
+
+    ASKING = {"status": "waiting", "waitingFor": "permission prompt", "statusUpdatedAt": 1}
+
+    def answer(self, record, yes=True, in_tab=4242, asked=1):
+        speaker = routing.Speaker("claude-q", "claude", "henchline", Tab("tmux", "%1"), pid=4242, born=7)
+        terms = mock.Mock()
+        terms.agent_pid.return_value = in_tab
+        terms.approve.return_value = terms.interrupt.return_value = True
+        records = iter([record, {"status": "busy"}])
+        with mock.patch.object(routing, "started", return_value=7), \
+                mock.patch.object(routing, "desktop", return_value=mock.Mock(terminals=terms)), \
+                mock.patch("voice.resume.claude_session", side_effect=lambda pid: next(records, record)), \
+                mock.patch.object(routing.time, "sleep"):
+            return routing.answer_question(speaker, yes, asked), terms
+
+    def test_yes_is_its_first_choice_and_no_is_escape(self):
+        why, terms = self.answer(self.ASKING)
+        self.assertEqual(why, "")
+        terms.approve.assert_called_once()
+        terms.interrupt.assert_not_called()
+        why, terms = self.answer(self.ASKING, yes=False)
+        self.assertEqual(why, "")
+        terms.interrupt.assert_called_once()
+
+    def test_nothing_pressed_for_another_question_an_answered_one_or_another_program(self):
+        for record, in_tab, asked, words in ((self.ASKING, 4242, 0, "something else"),
+                                             ({"status": "busy"}, 4242, 1, "isn't asking"),
+                                             (self.ASKING, 999, 1, "Another program")):
+            why, terms = self.answer(record, in_tab=in_tab, asked=asked)
+            self.assertIn(words, why)
+            terms.approve.assert_not_called()
+            terms.interrupt.assert_not_called()
 
 
 if __name__ == "__main__":

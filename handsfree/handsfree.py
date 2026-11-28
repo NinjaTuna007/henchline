@@ -694,8 +694,9 @@ def voice_note(transcriber: whisper.Transcriber, meta_path: Path) -> None:
         result = {"status": "failed", "text": plain, "note": "Not sent: transcribed too late."}
     elif not target or (why := routing.place(target)) or not routing.reachable(target):
         result = {"status": "failed", "text": plain, "note": why if target and why else "That agent isn't reachable."}
-    elif routing.deliver(rich or plain, routing.Heard.VOICE_NOTE, to=target):
-        result = {"status": "done", "text": plain}
+    elif delivery := routing.deliver(rich or plain, routing.Heard.VOICE_NOTE, to=target):
+        # Typed, or held for a Claude asking on its screen: then the note says so
+        result = {"status": "done", "text": plain, **({"note": delivery.why} if delivery.why else {})}
     else:
         result = {"status": "failed", "text": plain, "note": "It couldn't be typed to the agent."}
     write_json(meta_path, {**meta, **result}, private=True)

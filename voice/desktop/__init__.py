@@ -85,6 +85,11 @@ class Terminals(ABC):
         can't be sent a key without its window in front says no."""
         return False
 
+    def approve(self, tab: Tab) -> bool:
+        """Answer the question on the agent's screen with its first choice, "1. Yes" (the phone's Yes to Claude's
+        permission prompt; its No is interrupt's Escape). A terminal that can't send a key this way says no."""
+        return False
+
     def agent_pid(self, tab: Tab) -> int:
         """The pid of the agent that tab runs now (0: none). Terminals that can ask one tab override this."""
         return next((pid for found, pid in self.agent_tabs() if found == tab), 0)

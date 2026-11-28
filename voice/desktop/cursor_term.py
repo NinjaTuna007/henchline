@@ -573,6 +573,20 @@ def interrupt(tab: Tab) -> bool:
     return bool(said and said.get("ok"))
 
 
+def approve(tab: Tab) -> bool:
+    """Enter, with the same checks: the bridge sends no other single key, and Enter picks the highlighted choice,
+    which is "1. Yes" unless someone moved it on the laptop. Never reloads a window."""
+    front, agent = front_of(tab)
+    if not agent or reading(tab, front, agent):
+        return False
+    note, _ = reach(tab, reload=False)
+    if note is None:
+        return False
+    from voice.desktop.cursor_bridge import ask_note
+    said = ask_note(note, {"enter": _check(tab, front, agent)})
+    return bool(said and said.get("ok"))
+
+
 def _claimed() -> dict[int, int]:
     """How many windows list each terminal pid (bridges 0.2.0 on, and older windows' reload helpers); kept
     CLAIMS_FOR seconds."""
@@ -916,6 +930,9 @@ class CursorTerminals(Terminals):
 
     def interrupt(self, tab: Tab) -> bool:
         return interrupt(tab) if tab.owner == OWNER else self.inner.interrupt(tab)
+
+    def approve(self, tab: Tab) -> bool:
+        return approve(tab) if tab.owner == OWNER else self.inner.approve(tab)
 
     def agent_pid(self, tab: Tab) -> int:
         return agent_pid(tab) if tab.owner == OWNER else self.inner.agent_pid(tab)
