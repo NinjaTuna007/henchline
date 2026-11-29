@@ -10,7 +10,7 @@ description: >-
 
 Talkback is off until the user turns it on. The chat reply stays the full answer. Speech runs alongside it, in the same voice you would use with them out loud: what you did, and, when you need something, talk through that ask. A few sentences is right. Do not speak the reasoning, the code, or the whole reply. Do not compress it down to a status line.
 
-This plays on the laptop's current default output (speakers, or Bluetooth headphones when those are selected) through local Kokoro voices, on the CPU only. Kokoro cannot laugh or sigh; write plain words (tags such as `[laugh]` are dropped). It does not play on the phone. Each agent has its own voice (Claude `af_heart`, Cursor `af_bella`, Codex `bf_alice`, any other agent `af_sky`). `talkback` works out which agent and session is calling from its process and environment; `TALKBACK_AGENT=name` in your environment, or `--agent` / `--session`, override it. When the speaker changes, the clip starts with "<Agent> here, from <workspace>." on its own, so do not introduce yourself.
+This plays on the laptop's current default output (speakers, or Bluetooth headphones when those are selected) through local Kokoro voices, on the CPU only. Kokoro cannot laugh or sigh; write plain words (tags such as `[laugh]` are dropped). It plays on the phone only during a call. Each agent has its own voice (Claude `af_heart`, Cursor `af_bella`, Codex `bf_alice`, any other agent `af_sky`). `talkback` works out which agent and session is calling from its process and environment; `TALKBACK_AGENT=name` in your environment, or `--agent` / `--session`, override it. When the speaker changes, the clip starts with "<Agent> here, from <workspace>." on its own, so do not introduce yourself.
 
 ## On
 

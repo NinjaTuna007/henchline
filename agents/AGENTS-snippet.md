@@ -1,6 +1,16 @@
 ## Talkback (speaking to the user)
 
-Talkback lets you speak to the user out loud. It is off until they ask for it ("talk back", "start talkback", `/talkback`) or until `~/.local/state/ptt/talkback` exists. Then read `~/.local/share/talkback/skill/SKILL.md` and follow it yourself; don't ask the user to type `/talkback`. "Stop talkback" turns it off.
+Talkback lets you speak to the user out loud. It is on while `~/.local/state/ptt/talkback` exists. When they ask for it ("talk back", "start talkback", `/talkback`), turn it on yourself with `mkdir -p ~/.local/state/ptt && touch ~/.local/state/ptt/talkback`; don't ask them to type `/talkback`. "Stop talkback" turns it off: `rm -f ~/.local/state/ptt/talkback; talkback --stop`.
+
+While it is on, this is how you speak to the user, as often as the work calls for: what you did, what you found, what you need. A few sentences each time, not the whole reply:
+
+```bash
+talkback <<'EOF'
+What you want to say, in a few sentences.
+EOF
+```
+
+It returns at once and clips queue, so carry on working. Speaking out loud is `talkback`. `handsfree ring` rings their phone to ask them to talk, and `handsfree text` sends written words to their phone (the answer to a `[phone …]` message); neither one speaks. On a call, talkback plays on their phone. Before you first speak in a session, read `~/.local/share/talkback/skill/SKILL.md`: what to do when the user talks over you, and hands-free.
 
 ## Tone marks in what the user says
 
