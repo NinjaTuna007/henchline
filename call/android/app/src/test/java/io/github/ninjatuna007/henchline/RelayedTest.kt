@@ -31,6 +31,13 @@ class RelayedTest {
         assertEquals("check the build", from.text)
     }
 
+    @Test fun anArrivalIsTheWelcomeHomeServices() {
+        val r = Relayed.of("⌨ [henchline · arrival] The user just came home after 2 hours out and was greeted.")!!
+        assertEquals(Relayed.Kind.ARRIVAL, r.kind)
+        assertEquals("Welcome home", r.label)
+        assertEquals("The user just came home after 2 hours out and was greeted.", r.text)
+    }
+
     @Test fun yourOwnWordsStayYours() {
         assertNull(Relayed.of("⌨ fix the tests"))
         assertNull(Relayed.of("[hands-free · call] hello"))

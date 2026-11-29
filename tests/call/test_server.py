@@ -26,6 +26,7 @@ class Routes(AioHTTPTestCase):
         app.router.add_post("/chat/minions/view", server.chat_minion_view)
         app.router.add_post("/chat/minions/decide", server.chat_minion_decide)
         app.router.add_post("/crew/stop", server.crew_stop)
+        app.router.add_post("/away", server.away)
         return app
 
     def origin(self):
@@ -45,6 +46,13 @@ class Routes(AioHTTPTestCase):
                 answer = await self.client.post("/crew/stop", json={"session": editor.session}, headers=self.origin())
             self.assertEqual(answer.status, 409, refusal)
             self.assertIn(note, (await answer.json())["note"])
+
+    async def test_the_phones_away_switch_sets_and_clears_away(self):
+        from voice.state import AWAY
+        for on in (True, False):
+            answer = await self.client.post("/away", json={"on": on}, headers=self.origin())
+            self.assertEqual(await answer.json(), {"away": on})
+            self.assertEqual(AWAY.exists(), on)
 
     async def test_another_sites_page_is_refused(self):
         answer = await self.client.post("/text", json={"text": "hi", "session": "claude-1"},

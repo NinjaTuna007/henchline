@@ -13,4 +13,6 @@ Unit tests per piece, run with the private venv's Python (they need numpy and ai
   it is delivered (needs the venv, Whisper and a recording).
 - `call/`: who may post to the call server, and that a text or a share always names its agent (`test_server.py`);
   secrets masked and the reply found in the terminal mirror (`test_mirror.py`).
+- `welcome/`: welcome home with a made-up phone and made-up greeters: when the phone is out or home, which computer
+  greets, clip or live voice, and the arrival message typed into the Home chat (`test_welcome_home.py`).
 - `generic_x11/`: the desktop layer on a plain X11 desktop, in a throwaway Fedora container (`run.sh`, needs Docker).

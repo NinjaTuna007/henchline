@@ -232,7 +232,7 @@ class Sent:
 
     def save(self) -> None:
         write_json(SENT, asdict(self), private=True)
-        if self.session and self.heard != "scheduled":  # a reminder isn't the user answering
+        if self.session and self.heard not in HEARD_FROM_SCRIPTS:  # a reminder or an arrival isn't the user answering
             mark_replied(self.session)  # whatever way it came (desk, phone, call): an answer to its texts
 
 
@@ -308,6 +308,8 @@ CALL_TLS = SHARE / "henchline/call"  # cert.pem and key.pem: the call page's own
 BY_PTT = "ptt"
 BY_HANDSFREE = "handsfree"
 BY_PHONE_EAR = "phone-ear"  # on a call, the phone's own speech-to-text hearing a turn (call/server.py)
+# How words a script or an agent typed are heard (routing.Heard's values), never the user's: a reminder, an arrival
+HEARD_FROM_SCRIPTS = frozenset({"scheduled", "arrival"})
 
 STALE_PHASE = 300  # seconds after which a "recording" phase is a leftover from a crash
 # How long an agent is remembered after it last spoke. Whether it is still there is asked of the desktop (its
@@ -366,6 +368,15 @@ def file_lock(path: Path, mode: str = "a"):
             yield handle
         finally:
             fcntl.flock(handle, fcntl.LOCK_UN)
+
+
+def set_away(on: bool) -> None:
+    """Away on or off: the one switch the phone's /away, the tray and an arrival home all use (see AWAY)."""
+    if on:
+        AWAY.parent.mkdir(parents=True, exist_ok=True)
+        AWAY.touch()
+    else:
+        AWAY.unlink(missing_ok=True)
 
 
 def log(path: Path, line: str, echo: bool = False) -> None:

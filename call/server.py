@@ -67,7 +67,7 @@ from voice.state import LAPTOP_AUDIO_PATH  # noqa: E402  (bound of the phone aud
 from voice.desktop import current as desktop, cursor_bridge, tmux  # noqa: E402
 from voice.state import (AWAY, RENAMED, BY_HANDSFREE, CALL, CALL_BUTTON_ONLY, CALL_SILENT, CALL_STAY_ON, CALL_HANGUP, CALL_MIRROR, CALL_ORIGIN,  # noqa: E402
                          CALL_DROPPED, REJOIN, CALL_EAR, CALL_EAR_SINCE, CALL_GAP, CALL_LAPTOP_HEARD, laptop_heard_until, LINE_DOWN_HOLD, BY_PHONE_EAR, Ears,
-                         release_phase, set_phase,
+                         release_phase, set_away, set_phase,
                          CALL_PINNED, CALL_RANG_BACK, CALL_SOUND, CALL_TOLD, PHASE,
                          SPAWNED, TEXTS, VOICE_NOTE_STALE, VOICE_NOTES,
                          CALL_PORT, CALL_PUSH, CALL_INTERRUPT, CALL_CUT_IN, CALL_CHECK, CLAUDE_MODE,
@@ -1668,11 +1668,7 @@ async def away(request: web.Request) -> web.Response:
     except ValueError:
         body = {}
     on = body.get("on") if isinstance(body, dict) and isinstance(body.get("on"), bool) else not AWAY.exists()
-    if on:
-        AWAY.parent.mkdir(parents=True, exist_ok=True)
-        AWAY.touch()
-    else:
-        AWAY.unlink(missing_ok=True)
+    set_away(on)
     log(HANDSFREE_LOG, "away: hands-free not listening, talkback texts the phone" if on else "back: away is off")
     return web.json_response({"away": on})
 

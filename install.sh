@@ -1,7 +1,7 @@
 #!/bin/sh
 # Install or remove the pieces, each on its own:
-#   ./install.sh ptt|talkback|handsfree|call|agents|all ...
-#   ./install.sh remove ptt|talkback|handsfree|call|agents|all ...
+#   ./install.sh ptt|talkback|handsfree|call|agents|welcome|all ...
+#   ./install.sh remove ptt|talkback|handsfree|call|agents|welcome|all ...
 # Python packages go into one private venv (~/.local/share/henchline/venv);
 # nothing is installed into the system or the user's own Python. Removing a
 # piece leaves the venv, voice models and wake-word recordings in place.
@@ -311,6 +311,21 @@ PYEOF
   fi
 }
 
+install_welcome() {  # any node on the tailnet: talkback (if installed) speaks, else aplay plays a clip
+  make_venv
+  command -v tailscale >/dev/null || { say "Welcome home needs tailscale"; exit 1; }
+  mkdir -p "$units"
+  sed "s|@SCRIPT@|$root/welcome/welcome_home.py|" "$root/welcome/system/welcome-home.service" > "$units/welcome-home.service"
+  systemctl --user daemon-reload
+  if [ -f "$HOME/.config/henchline/welcome-home.json" ]; then
+    systemctl --user enable welcome-home.service
+    systemctl --user restart welcome-home.service  # starts it, or brings a running one onto the new code
+    say "Welcome home: watching for your phone (journalctl --user -u welcome-home)"
+  else
+    say "Welcome home: write ~/.config/henchline/welcome-home.json first (welcome/README.md), then run this again"
+  fi
+}
+
 # --- removal: what install put in place, nothing else -------------------------
 
 remove_unit() {
@@ -372,6 +387,12 @@ remove_agents() {
   say "Agent rules removed (the Cursor keybinding stays; on its own it does nothing)"
 }
 
+remove_welcome() {
+  remove_unit welcome-home.service
+  systemctl --user daemon-reload
+  say "Welcome home removed (settings kept in ~/.config/henchline/welcome-home.json)"
+}
+
 # --- arguments ---------------------------------------------------------------
 
 action=install
@@ -381,7 +402,7 @@ if [ $# -eq 0 ]; then sed -n '2,7p' "$0"; exit 1; fi
 for piece in "$@"; do
   case "$piece" in
     all) set -- ptt talkback handsfree agents; break ;;  # the call needs Tailscale: ./install.sh call
-    ptt|talkback|handsfree|call|agents) ;;
+    ptt|talkback|handsfree|call|agents|welcome) ;;
     *) say "Unknown piece: $piece"; exit 1 ;;
   esac
 done

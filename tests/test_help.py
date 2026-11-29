@@ -35,6 +35,9 @@ class Help(unittest.TestCase):
     def test_install(self):
         self.check("sh", "install.sh", "agents", says="./install.sh ptt")
 
+    def test_welcome_home(self):
+        self.check(sys.executable, "welcome/welcome_home.py", says="welcome_home.py")
+
     def test_talkback(self):
         self.check(sys.executable, "talkback/scripts/say.py", says="usage: talkback")
 

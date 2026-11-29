@@ -1,0 +1,19 @@
+[Unit]
+Description=Say welcome home when the phone comes home (Henchline)
+After=network-online.target tailscaled.service
+
+[Service]
+Type=simple
+# install.sh puts this repository's path in place of @SCRIPT@
+ExecStart=@SCRIPT@
+# A settings mistake or no tailscale (exit 2) stops it with the reason in the journal; anything else is tried again
+Restart=on-failure
+RestartPreventExitStatus=2
+RestartSec=30
+Environment=DISPLAY=:0
+Environment=XAUTHORITY=%h/.Xauthority
+Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=%t/bus
+
+[Install]
+# Not tied to a desktop session: a home server without one runs it too
+WantedBy=default.target

@@ -777,8 +777,7 @@ def remind(args: list[str]) -> int:
     if named:
         session = named["session"]
     elif to:
-        parts = re.split(r"\s+in\s+", to, maxsplit=1)
-        target = routing.find(parts[0].strip(), parts[1].strip() if len(parts) > 1 else None)
+        target = routing.find_by_name(to)
         if target is None:
             print(f"no agent heard lately matches {to!r}")
             return 1

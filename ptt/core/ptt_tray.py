@@ -21,7 +21,7 @@ from pathlib import Path
 
 import paste
 from keys import HotkeyCapture
-from voice.state import AWAY, HANDSFREE_LOG, HANDSFREE_MODE, LAST, Phase, in_call, phase_now, read_json
+from voice.state import AWAY, HANDSFREE_LOG, HANDSFREE_MODE, LAST, Phase, in_call, phase_now, read_json, set_away
 from voice.state import ptt_log as log
 from voice.speech.whisper import Config, ding
 
@@ -241,11 +241,7 @@ def run(cfg: Config, stop: threading.Event, capture: HotkeyCapture, phases: queu
     away.setCheckable(True)
 
     def toggle_away(on: bool) -> None:
-        if on:
-            AWAY.parent.mkdir(parents=True, exist_ok=True)
-            AWAY.touch()
-        else:
-            AWAY.unlink(missing_ok=True)
+        set_away(on)
         log(f"tray: away {'on' if on else 'off'}")
 
     away.toggled.connect(toggle_away)

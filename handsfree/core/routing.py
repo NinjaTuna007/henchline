@@ -23,7 +23,7 @@ from voice import snaps
 from voice.delivery import Delivery, Refusal
 from voice.agents import SPOKEN_TO, identity, process, started
 from voice.desktop import Tab, current as desktop, cursor_bridge, cursor_cdp
-from voice.state import (AWAY, BY_HANDSFREE, file_lock, CALL_CUT_IN, CALL_HANGUP, CALL_INTERRUPT, CALL_PINNED, CALL_RING_NOTE, CALL_TOLD, CHAT_KEY, HANDSFREE_LOG, INTRODUCED, LAST, LISTEN, SPEAKERS, STATE, Ears, Phase, Sent,
+from voice.state import (AWAY, BY_HANDSFREE, HEARD_FROM_SCRIPTS, file_lock, CALL_CUT_IN, CALL_HANGUP, CALL_INTERRUPT, CALL_PINNED, CALL_RING_NOTE, CALL_TOLD, CHAT_KEY, HANDSFREE_LOG, INTRODUCED, LAST, LISTEN, SPEAKERS, STATE, Ears, Phase, Sent,
                          Speaker, in_call, last_speaker, log, read_json, recent_speakers, renamed, set_phase, set_target)
 
 SAY = Path(__file__).resolve().parents[2] / "talkback/scripts/say.py"
@@ -49,17 +49,24 @@ class Heard(str, Enum):
     TEXTED = "text"  # typed in Henchline's chat, or in an agent's text notification
     VOICE_NOTE = "voice message"  # recorded in Henchline off a call, transcribed here: may be misheard
     SCHEDULED = "scheduled"  # a reminder the user (or an agent) set for this time: `handsfree remind`, the phone's /later
+    ARRIVAL = "arrival"  # the user just came home (welcome/welcome_home.py): a script's message, never the user's
 
-    @staticmethod
-    def tagged(sender: str) -> str:
-        """A reminder an agent set: "[henchline · scheduled · from claude in henchline]" (a script's: no name)."""
+    def tagged(self, sender: str) -> str:
+        """Words a script or an agent sent, not the user: a reminder says who set it ("[henchline · scheduled · from
+        claude in henchline]", a script's: no name); an arrival is always the welcome script's own."""
+        if not self.by_script:  # any other tag says the user's own voice or phone
+            raise ValueError(f"words a script or an agent sent can't be tagged as heard {self.value!r}")
         name = re.sub(r"[\[\]\s]+", " ", sender).strip()
-        return f"[henchline · scheduled · from {name}]" if name else "[henchline · scheduled]"
+        return f"[henchline · {self.value} · from {name}]" if name and self is Heard.SCHEDULED else self.tag
+
+    @property
+    def by_script(self) -> bool:
+        return self.value in HEARD_FROM_SCRIPTS
 
     @property
     def tag(self) -> str:
-        if self is Heard.SCHEDULED:
-            return "[henchline · scheduled]"
+        if self.by_script:
+            return f"[henchline · {self.value}]"
         source = "phone" if self in (Heard.SHARED, Heard.TEXTED, Heard.VOICE_NOTE) else "hands-free"
         # Away (the user's design, 2026-11-17): the agent is told, and chooses a text over talking
         # (not on a call: there the user hears and talks)
@@ -139,11 +146,24 @@ def squash(words: str) -> str:
     return re.sub(r"[^a-z0-9]", "", words.lower())
 
 
-def find(agent: str, where: str | None = None) -> Speaker | None:
+AGENT_IN = re.compile(r"\s+in\s+")  # "AGENT in WORKSPACE", as `remind --to` and welcome's home_chat name an agent
+
+
+def find_by_name(name: str, exact: bool = False) -> Speaker | None:
+    """`find` for an agent named "AGENT [in WORKSPACE]" ("claude in home")."""
+    parts = AGENT_IN.split(name.strip(), maxsplit=1)
+    return find(parts[0].strip(), parts[1].strip() if len(parts) > 1 else None, exact)
+
+
+def find(agent: str, where: str | None = None, exact: bool = False) -> Speaker | None:
     """The most recent agent of that kind to speak, in that workspace if named; one still running first (agents are
-    remembered for weeks, and an old one long gone mustn't win over the one open now)."""
-    found = [s for s in recent_speakers() if s.agent == agent.lower()
-             and (not where or squash(where) in squash(s.where) or squash(s.where) in squash(where))]
+    remembered for weeks, and an old one long gone mustn't win over the one open now). The workspace matches loosely
+    ("pc diagnostics" finds pc_diagnostics-2), or with exact only as a whole ("home" is not henchline-home)."""
+    def matches(folder: str) -> bool:
+        if exact:
+            return squash(where) == squash(folder)
+        return squash(where) in squash(folder) or squash(folder) in squash(where)
+    found = [s for s in recent_speakers() if s.agent == agent.lower() and (not where or matches(s.where))]
     running = [s for s in found if reachable(s)]
     return max(running or found, key=lambda s: s.at) if found else None
 
@@ -960,12 +980,13 @@ def deliver_words(text: str, heard: Heard, to: Speaker | None = None, urgent: bo
     text, extra, before = (typeable(text) if text else text), typeable(extra), typeable(before)
     # A report is typed as itself (it already carries its marker). A failure isn't spoken: nobody in the room asked.
     report = sender is None and bool(text) and chains.is_report(text)
-    quiet = heard is Heard.SCHEDULED or report  # a scheduled message is retried later by the call server
+    # A scheduled message is retried later by the call server; an arrival's failure is the welcome script's to log
+    quiet = heard.by_script or report
     speaker = to or last_speaker()
     # A slash command ("/compact", "/rename …") is typed exactly as it is: an agent runs a line as a command only
     # when it starts with "/", so no tag, introduction or call note in front of it (none of those is then given)
     command = report or (sender is None and is_command(text, speaker))
-    tag = heard.tag if sender is None else Heard.SCHEDULED.tagged(sender)
+    tag = heard.tag if sender is None else heard.tagged(sender)
     if sender is None:
         tag = with_ears(tag, heard, ear, said_at)
     message = text.strip() if command \
