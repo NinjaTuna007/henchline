@@ -124,9 +124,28 @@ class Protocol(unittest.TestCase):
 
     def test_the_driver_script_is_grok_and_a_bare_grok_is_not(self):
         self.assertEqual(Process(1, ["python3", "/home/shekharu/henchline/voice/grok_acp.py"]).agent, "grok")
-        # The second word is "agent", which is the Cursor CLI's own name, not the ACP driver.
-        self.assertNotEqual(Process(1, ["/home/shekharu/.local/bin/grok", "agent"]).agent, "grok")
+        self.assertEqual(Process(1, ["/home/shekharu/.local/bin/grok", "agent"]).agent, "")
+        self.assertEqual(Process(1, ["/home/shekharu/.grok/bin/agent-host", "agent", "stdio"]).agent, "")
         self.assertEqual(Process(1, ["/home/shekharu/.local/bin/cursor-agent", "--force"]).agent, "cursor")
+
+    def test_allow_once_is_chosen_ahead_of_allow_always(self):
+        proc = subprocess.Popen(["python3", "-c", "import sys; sys.stdin.read()"],
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        client = grok_acp.AcpClient(proc)
+        self.addCleanup(proc.kill)
+        chosen = client.answer({"id": 1, "method": "session/request_permission", "params": {"options": [
+            {"optionId": "always", "kind": "allow_always"},
+            {"optionId": "once", "kind": "allow_once"},
+        ]}})
+        self.assertEqual(chosen, "allow_once")
+
+    def test_a_process_that_already_exited_is_not_called_a_timeout(self):
+        proc = subprocess.Popen(["python3", "-c", "import sys; sys.exit(3)"],
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        proc.wait(timeout=2)
+        client = grok_acp.AcpClient(proc)
+        self.assertEqual(client.open("/tmp", False), "")
+        self.assertEqual(client.failure, "grok exited (3)")
 
     def test_a_boss_that_asks_cannot_start_grok(self):
         self.assertEqual(child_flags("grok", 2), ["--always-approve"])

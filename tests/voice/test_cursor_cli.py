@@ -73,7 +73,9 @@ class Menu(unittest.TestCase):
         high = cursor_cli.reading("Grok 4.7 (high)", [GROK])
         self.assertEqual(high["params"], {"reasoning_effort": "high"})
         self.assertTrue(cursor_cli.footer_agreed(high, {}))
-        self.assertTrue(cursor_cli.footer_agreed(high, {"context": "500k"}))
+        self.assertTrue(cursor_cli.footer_agreed(high, {"reasoning_effort": "high"}))
+        self.assertFalse(cursor_cli.footer_agreed(high, {"context": "500k"}))
+        self.assertFalse(cursor_cli.footer_agreed(high, {"fast": "true"}))
         self.assertFalse(cursor_cli.footer_agreed(high, {"reasoning_effort": "xhigh"}))
         grok46 = {"id": "grok-4.6", "name": "Grok 4.6", "params": [
             {"id": "effort", "name": "Effort", "kind": "enum",

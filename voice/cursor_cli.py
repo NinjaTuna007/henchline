@@ -303,6 +303,9 @@ def footer_agreed(got: dict, wanted: dict) -> bool:
     """The footer already matched a model. No effort was asked: that is enough. Otherwise the effort ids must match."""
     if not got.get("footer"):
         return False
+    # Context and fast are not on the footer. A switch that asked for either has not been confirmed.
+    if any(key not in EFFORT_IDS for key in wanted):
+        return False
     wanted_effort = next((wanted[i] for i in EFFORT_IDS if i in wanted), "")
     if not wanted_effort:
         return True

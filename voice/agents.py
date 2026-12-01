@@ -40,6 +40,10 @@ class Process:
 
     @property
     def agent(self) -> str:
+        # `grok` is a shell script that execs `agent-host`. The process we see is `agent-host agent`, and the
+        # second word is also the Cursor CLI's name, so that word must not make this process a Cursor chat.
+        if self.words and Path(self.words[0]).name in ("grok", "agent-host"):
+            return ""
         for word in self.words:
             for pattern, name in AGENT_PROCESSES:
                 if pattern.search(word):

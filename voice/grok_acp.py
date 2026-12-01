@@ -136,8 +136,11 @@ class AcpClient:
 
     def _send(self, payload: dict) -> None:
         assert self.proc.stdin is not None
-        self.proc.stdin.write(json.dumps(payload) + "\n")
-        self.proc.stdin.flush()
+        try:
+            self.proc.stdin.write(json.dumps(payload) + "\n")
+            self.proc.stdin.flush()
+        except BrokenPipeError:
+            pass  # grok is already gone; call() reports the exit code instead of a timeout
 
     def _call_id(self, method: str, params: dict) -> int:
         self._next += 1
@@ -181,10 +184,13 @@ class AcpClient:
             self.failure = "session/new returned no session id"
         return self.session_id
 
-    @staticmethod
-    def _rpc_why(reply: dict, method: str) -> str:
+    def _rpc_why(self, reply: dict, method: str) -> str:
         """Why that reply is not a result. "" when it is one."""
         if not reply:
+            # call() returns {} both when the wait ran out and when grok had already exited.
+            code = self.proc.poll()
+            if code is not None:
+                return f"grok exited ({code})"
             return f"{method} timed out"
         error = reply.get("error")
         if error:
@@ -207,7 +213,12 @@ class AcpClient:
             self._reply(request, error=f"method not handled: {method}")
             return "not handled"
         options = (request.get("params") or {}).get("options") or []
-        option = next((row for row in options if isinstance(row, dict) and row.get("kind") in ALLOW), None)
+        # ALLOW is in preference order: allow_once before allow_always, even when always is listed first.
+        option = None
+        for kind in ALLOW:
+            option = next((row for row in options if isinstance(row, dict) and row.get("kind") == kind), None)
+            if option:
+                break
         if not option or "optionId" not in option:
             self._reply(request, result={"outcome": {"outcome": "cancelled"}})
             return "refused"
