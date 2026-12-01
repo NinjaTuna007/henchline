@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import os
 import sys
+import time
 from pathlib import Path
 
 from voice import chains
@@ -18,6 +19,8 @@ from voice.desktop import Tab
 from voice.state import HANDSFREE_LOG, SPEAKERS, Speaker, log, recent_speakers
 
 AGENTS = ("claude", "cursor", "codex", "grok")
+# session/new is allowed 40 s. A few more so a slow open is not killed as it returns.
+SESSION_OPEN_S = 45
 ASK_MARK = "[henchline · deploy]"
 ASK_PREFIX = '[henchline · deploy] You were started by another agent. Report back with `handsfree report "…"`.\n\n'
 
@@ -237,7 +240,7 @@ def _launch(chain: str, slot: str, boss: Speaker, depth: int, agent: str, folder
     elif _old_bridge(boss):
         print(OLD_BRIDGE)
     if agent == "grok":
-        return _launch_grok(chain, slot, boss, depth, match, ask, name, boss_level)
+        return _launch_grok(chain, slot, boss, depth, match, ask, name, boss_level, flags or [])
     tab = tmux.start(agent, match, flags=flags)
     if not tab:
         print(f"{agent} didn't start")
@@ -262,22 +265,22 @@ def _launch(chain: str, slot: str, boss: Speaker, depth: int, agent: str, folder
 
 
 def _launch_grok(chain: str, slot: str, boss: Speaker, depth: int, match: Path, ask: str,
-                 name: str, boss_level: int) -> int:
+                 name: str, boss_level: int, flags: list[str]) -> int:
     """Start the Grok ACP driver and send the ask as a prompt. The screen is only the transcript."""
-    import time
     from voice.desktop import tmux
-    from voice.grok_acp import ROOT, command, remember_pane
+    from voice.grok_acp import STATE_DIR, driver_argv, record_pane_socket
     token = f"{os.getpid()}-{time.monotonic_ns()}"
-    ROOT.mkdir(parents=True, exist_ok=True)
-    ask_file = ROOT / f"{token}.ask"
-    sock = ROOT / f"{token}.sock"
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    ask_file = STATE_DIR / f"{token}.ask"
+    sock = STATE_DIR / f"{token}.sock"
     ask_file.write_text(ASK_PREFIX + ask)
-    tab = tmux.start_program(match, f"grok:{match.name}", command(match, ask_file, sock))
+    tab = tmux._window(match, f"grok:{match.name}",
+                       driver_argv(match, ask_file, sock, "--always-approve" in flags))
     if not tab:
         ask_file.unlink(missing_ok=True)
         print("grok didn't start")
         return 1
-    until = time.monotonic() + 45
+    until = time.monotonic() + SESSION_OPEN_S
     while time.monotonic() < until and not sock.exists():
         if tmux.pane_there(tab) is False:
             break
@@ -289,7 +292,7 @@ def _launch_grok(chain: str, slot: str, boss: Speaker, depth: int, match: Path, 
         why = shown[-1] if shown else "the ACP session never opened"
         print(f"grok started in {match.name} (tmux {tab.address}), but {why}")
         return 1
-    remember_pane(tab.address, sock)
+    record_pane_socket(tab.address, sock)
     return _finish_launch(chain, slot, boss, depth, "grok", match, ask, name, tab, boss_level)
 
 

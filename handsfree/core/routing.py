@@ -1148,12 +1148,12 @@ def deliver_words(text: str, heard: Heard, to: Speaker | None = None, urgent: bo
     with chains.delivery_guard(speaker.session, tab.address, speaker.pid) as remember:
         # Grok's pane is an ACP transcript. The words are one prompt, not keystrokes.
         if speaker.agent == "grok":
-            from voice.grok_acp import deliver
-            typed = deliver(tab.address, message)
-            if not typed:
-                log(HANDSFREE_LOG, f"grok {tab.address} has no ACP session")
-                return refuse(Refusal.AGENT_GONE, "I heard you, but that grok helper has no session to send it to.",
-                              quiet)
+            from voice.grok_acp import send_prompt
+            why = send_prompt(tab.address, message)
+            typed = not why
+            if why:
+                log(HANDSFREE_LOG, f"grok {tab.address}: {why}")
+                return refuse(Refusal.AGENT_GONE, f"I heard you, but {why}.", quiet)
         else:
             # tmux, Konsole and a Cursor terminal steer with "again"; a plain X11 terminal types just the words
             typed = terminals.type_line(tab, message, again=again, taken=taken) if again else terminals.type_line(tab, message)

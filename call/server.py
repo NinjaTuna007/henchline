@@ -2156,7 +2156,7 @@ async def crew_models(request: web.Request) -> web.Response:
             if not current.get("model") and target.tab and target.tab.owner == tmux.OWNER:
                 pane = await loop.run_in_executor(
                     None, lambda: tmux.out("capture-pane", "-p", "-t", target.tab.address).splitlines())
-                current = cursor_cli.reading(cursor_cli.status_of(pane), shown)
+                current = cursor_cli.reading(cursor_cli.shown_model(pane), shown)
             return web.json_response({"agent": agent, "switch": switchable, "now": now, "menu": shown,
                                       "current": current})
     return web.json_response({"agent": agent, "switch": switchable, "now": now,
@@ -2543,7 +2543,7 @@ def model_in_use(target: Speaker) -> str:
         return ""
     lines = tmux.out("capture-pane", "-p", "-t", target.tab.address).splitlines()
     if target.agent == "cursor":
-        return cursor_cli.status_of(lines)
+        return cursor_cli.shown_model(lines)
     if target.agent == "codex":  # "gpt-5.6-sol xhigh · ~/project"
         found = [m.group(1) for line in lines if (m := re.match(r"\s*(\S+(?: \S+)?) · [~/]", line))]
         return found[-1] if found else ""
@@ -2692,7 +2692,7 @@ def switch_model(target: Speaker, model: dict) -> str:
                 tmux.tmux("send-keys", "-t", target.tab.address, "Escape")
                 return f"Cursor has no model called {name}: left as it was."
             # The status line, or Grok Build's prompt footer, shows the model now in use
-            now = cursor_cli.status_of(lines)
+            now = cursor_cli.shown_model(lines)
             if now and re.match(re.escape(name) + r"(\s|$)", now, re.I):
                 return ""
         return f"Switched, but Cursor picked {now} (its best match for {name})." if now else ""

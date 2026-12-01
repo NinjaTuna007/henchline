@@ -66,22 +66,25 @@ class Menu(unittest.TestCase):
 
     def test_the_grok_footer_is_the_model_and_the_effort(self):
         footer = "  ╰──────── Grok 4.7 (xhigh) · always-approve ──╯"
-        status = cursor_cli.status_of([footer])
+        status = cursor_cli.shown_model([footer])
         self.assertEqual(status, "Grok 4.7 (xhigh)")
         got = cursor_cli.reading(status, [GROK])
-        self.assertEqual(got, {"model": "grok-4.7", "params": {"reasoning_effort": "xhigh"}})
+        self.assertEqual(got, {"model": "grok-4.7", "params": {"reasoning_effort": "xhigh"}, "footer": True})
         high = cursor_cli.reading("Grok 4.7 (high)", [GROK])
         self.assertEqual(high["params"], {"reasoning_effort": "high"})
+        self.assertTrue(cursor_cli.footer_agreed(high, {}))
+        self.assertTrue(cursor_cli.footer_agreed(high, {"context": "500k"}))
+        self.assertFalse(cursor_cli.footer_agreed(high, {"reasoning_effort": "xhigh"}))
         grok46 = {"id": "grok-4.6", "name": "Grok 4.6", "params": [
             {"id": "effort", "name": "Effort", "kind": "enum",
              "values": [{"value": "low", "name": "Low"}, {"value": "high", "name": "High"},
                         {"value": "xhigh", "name": "Extra High"}]},
         ]}
         older = cursor_cli.reading("Grok 4.6 (high)", [grok46])
-        self.assertEqual(older, {"model": "grok-4.6", "params": {"effort": "high"}})
+        self.assertEqual(older, {"model": "grok-4.6", "params": {"effort": "high"}, "footer": True})
 
     def test_the_old_run_everything_line_still_reads(self):
-        self.assertEqual(cursor_cli.status_of(["  Auto · 3%                    Run Everything"]), "Auto")
+        self.assertEqual(cursor_cli.shown_model(["  Auto · 3%                    Run Everything"]), "Auto")
 
     def test_the_cursor_cli_model_list_parses(self):
         listing = "auto - Auto (current, default)\ncomposer-2.5 - Composer 2.5\n" \

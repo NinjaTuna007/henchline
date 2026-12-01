@@ -27,6 +27,8 @@ STEP = 0.25  # the editor drops keys that arrive together
 ALIASES = {"auto": "default"}
 # Grok 4.7 calls the effort reasoning_effort, some builds reasoning, 4.6 and 4.5 effort.
 EFFORT_IDS = ("reasoning_effort", "reasoning", "effort")
+# The parenthetical on Grok's prompt footer. One pattern: reading() reports it, apply() does not parse again.
+FOOTER_EFFORT = r"\((low|medium|high|xhigh)\)"
 
 
 def menu(catalog: list[dict], slugs: list[str]) -> list[dict]:
@@ -74,7 +76,7 @@ def reading(status: str, models: list[dict]) -> dict:
     rest = text[len(str(entry["name"]).strip()):].strip()
     # Grok's footer is "Grok 4.7 (xhigh)". The word in parentheses is the effort's own id. "high" is also
     # inside "xhigh", so a substring match would call extra-high just high. Context and fast are not written there.
-    paren = re.fullmatch(r"\((low|medium|high|xhigh)\)", rest, re.I)
+    paren = re.fullmatch(FOOTER_EFFORT, rest, re.I)
     if paren:
         token = paren.group(1).lower()
         params = {}
@@ -84,7 +86,7 @@ def reading(status: str, models: list[dict]) -> dict:
             hit = next((v for v in param.get("values") or [] if str(v.get("value", "")).lower() == token), None)
             if hit:
                 params[param["id"]] = hit["value"]
-        return {"model": entry["id"], "params": params}
+        return {"model": entry["id"], "params": params, "footer": True}
     params = {}
     for param in entry.get("params") or []:
         if param.get("kind") == "bool":
@@ -297,7 +299,18 @@ GROK_FOOTER = re.compile(
     r"╰[─\s]*(?P<shown>.+?)\s·\s(?P<mode>always-approve|auto-review|accept-edits|dont-ask|plan|ask|auto)\b")
 
 
-def status_of(lines: list[str]) -> str:
+def footer_agreed(got: dict, wanted: dict) -> bool:
+    """The footer already matched a model. No effort was asked: that is enough. Otherwise the effort ids must match."""
+    if not got.get("footer"):
+        return False
+    wanted_effort = next((wanted[i] for i in EFFORT_IDS if i in wanted), "")
+    if not wanted_effort:
+        return True
+    effort = next((got["params"][i] for i in EFFORT_IDS if i in got["params"]), "")
+    return bool(effort) and effort == wanted_effort
+
+
+def shown_model(lines: list[str]) -> str:
     """The model the Cursor CLI's status line shows, effort and context included. Grok Build puts it on the
     prompt's bottom edge. The older bar is marked Run Everything, MAX, or a percent."""
     for line in reversed(lines):
@@ -418,18 +431,14 @@ def apply(address: str, entry: dict, wanted: dict) -> str:
     deadline = time.monotonic() + 4
     status = ""
     while time.monotonic() < deadline:
-        status = status_of(_lines(address))
+        status = shown_model(_lines(address))
         got = reading(status, [entry])
-        # The footer names the model and the effort only. A fuller status line still has to match every param.
-        if got["model"] != entry["id"]:
-            time.sleep(0.4)
-            continue
-        if re.search(r"\((?:low|medium|high|xhigh)\)", status, re.I):
-            effort = next((got["params"][i] for i in EFFORT_IDS if i in got["params"]), "")
-            wanted_effort = next((wanted[i] for i in EFFORT_IDS if i in wanted), "")
-            if effort and effort == wanted_effort:
+        # reading() sets footer when the line is Grok's parenthetical. No second parse of the effort word.
+        if got.get("footer"):
+            if got["model"] == entry["id"] and footer_agreed(got, wanted):
                 return ""
-        elif got["params"] == {p["id"]: wanted[p["id"]] for p in entry.get("params") or [] if p["id"] in wanted}:
+        elif got["model"] == entry["id"] and got["params"] == {
+                p["id"]: wanted[p["id"]] for p in entry.get("params") or [] if p["id"] in wanted}:
             return ""
         time.sleep(0.4)
     return "Switched, but I couldn't read what Cursor is on now." if not status else f"Switched, but Cursor shows {status}."

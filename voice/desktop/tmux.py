@@ -197,7 +197,8 @@ def clean_env() -> list[str]:
 
 
 def _window(folder: Path, name: str, argv: list[str]) -> Tab:
-    """A tmux window running `argv` in that folder. The pane, or empty when it couldn't start."""
+    """A tmux window running `argv` in that folder. The pane, or empty when it couldn't start.
+    This is the starter: a new chat, a resume, and the Grok driver all come through here."""
     program = shutil.which(argv[0]) if argv else ""
     if not program:
         return Tab()
@@ -209,11 +210,6 @@ def _window(folder: Path, name: str, argv: list[str]) -> Tab:
         started = tmux("new-session", "-d", "-s", SESSION, *where, own_scope=True)
         pane = started.stdout.strip() if started and started.returncode == 0 else ""
     return Tab(OWNER, pane) if pane.startswith("%") else Tab()
-
-
-def start_program(folder: Path, name: str, argv: list[str]) -> Tab:
-    """A tmux window running `argv` as given. Used for the Grok ACP driver, which is not a single CLI plus flags."""
-    return _window(folder, name, argv)
 
 
 def start(agent: str, folder: Path, model: str = "", params: dict | None = None,

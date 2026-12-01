@@ -19,7 +19,7 @@ from pathlib import Path
 # CLIs run as "node /path/to/codex", so the first two words are checked.
 AGENT_PROCESSES = [
     (re.compile(r"(^|/)claude(/|$)"), "claude"),
-    (re.compile(r"grok_acp|(^|/)grok$"), "grok"),
+    (re.compile(r"grok_acp"), "grok"),
     (re.compile(r"cursor-agent|(^|/)agent$|(^|/)cursor$"), "cursor"),
     (re.compile(r"(^|/)codex$"), "codex"),
     (re.compile(r"(^|/)gemini$"), "gemini"),
