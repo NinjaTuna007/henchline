@@ -23,8 +23,10 @@ from voice import snaps
 from voice.delivery import Delivery, Refusal
 from voice.agents import SPOKEN_TO, identity, process, started
 from voice.desktop import Tab, current as desktop, cursor_bridge, cursor_cdp
-from voice.state import (AWAY, BY_HANDSFREE, HEARD_FROM_SCRIPTS, file_lock, CALL_CUT_IN, CALL_HANGUP, CALL_INTERRUPT, CALL_PINNED, CALL_RING_NOTE, CALL_TOLD, CHAT_KEY, HANDSFREE_LOG, INTRODUCED, LAST, LISTEN, SPEAKERS, STATE, Ears, Phase, Sent,
-                         Speaker, in_call, last_speaker, log, read_json, recent_speakers, renamed, set_phase, set_target)
+from voice.state import (AWAY, BY_HANDSFREE, CALL_CUT_IN, CALL_HANGUP, CALL_INTERRUPT, CALL_PINNED, CALL_RING_NOTE,
+                         CALL_TOLD, CHAT_KEY, HANDSFREE_LOG, HEARD_FROM_SCRIPTS, INTRODUCED, LAST, LISTEN, SPEAKERS,
+                         SPEAKER_MEMORY, STATE, Ears, Phase, Sent, Speaker, file_lock, in_call, last_speaker, log,
+                         read_json, recent_speakers, renamed, set_phase, set_target)
 
 SAY = Path(__file__).resolve().parents[2] / "talkback/scripts/say.py"
 AFTER_SWITCH = 30.0  # seconds to start talking after "Now talking to …"
@@ -186,10 +188,15 @@ def discover(agent: str, where: str | None, tabs: list | None = None, windows: l
             continue
         session = ""
         if agent == "claude":
+            # Claude's live record follows --continue, --resume and /resume. Its environment may carry no id (or
+            # the id Claude started with), which left a real chat known only by its folder and therefore unable to
+            # be reached in a Cursor terminal.
+            from voice import resume
+            session = resume.claude_record(pid) or ""
             try:
                 env = Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
                 key = b"CLAUDE_CODE_SESSION_ID="
-                session = next((e[len(key):].decode() for e in env if e.startswith(key)), "")
+                session = session or next((e[len(key):].decode() for e in env if e.startswith(key)), "")
             except OSError:
                 pass
         _, key = identity(agent, session or str(folder))
@@ -207,14 +214,37 @@ def discover(agent: str, where: str | None, tabs: list | None = None, windows: l
 
 def discover_all() -> int:
     """Every agent running that the crew doesn't know yet, found and registered (Henchline's pull-to-refresh):
-    how many were new. One already known in that tab (or that Cursor window) isn't added again."""
+    how many were new. A known chat discovered in one terminal is rebound to that terminal; one already known in
+    that tab (or that Cursor window) isn't added again."""
     known = [s for s in (Speaker.load(p) for p in SPEAKERS.glob("*.json")) if s]  # every record, not just recent
     tabs, windows = desktop().terminals.agent_tabs(), desktop().windows("cursor")  # the desktop looked at once
-    new = 0
+    new, rebound = 0, 0
     for agent in SPOKEN_TO:
-        for found in discover(agent, None, tabs, windows):
+        running = discover(agent, None, tabs, windows)
+        copies = {s.session: sum(other.session == s.session for other in running) for s in running}
+        for found in running:
+            exact = next((k for k in known if k.agent == found.agent and k.session == found.session), None)
+            if exact is not None:
+                # A session open twice is ambiguous: do not make the phone type into whichever copy happened to
+                # be enumerated first. One live copy is authoritative, including after Cursor restored its shell.
+                if found.tab and copies[found.session] == 1:
+                    changed = ((exact.where, exact.tab, exact.pid, exact.born)
+                               != (found.where, found.tab, found.pid, found.born))
+                    stale = time.time() - exact.at >= SPEAKER_MEMORY
+                    if changed or stale:
+                        exact.where, exact.tab = found.where, found.tab
+                        exact.at, exact.pid, exact.born = found.at, found.pid, found.born
+                        exact.save(SPEAKERS / f"{exact.session}.json")
+                        rebound += 1
+                continue
+
             def same(k: Speaker) -> bool:
                 if k.agent != found.agent:
+                    return False
+                # A live terminal's real chat id is not an older chat in the same folder. Folder matching remains
+                # the fallback only when discovery itself could not identify the live chat. It is also not a
+                # folder placeholder already in that tab: save the real chat, then fold the placeholder into it.
+                if found.tab and CHAT_KEY.search(found.session):
                     return False
                 if found.tab and k.tab:
                     return k.tab == found.tab
@@ -225,9 +255,15 @@ def discover_all() -> int:
             known.append(found)
             new += 1
     folded = fold_placeholders(known)
-    if new or folded:
-        log(HANDSFREE_LOG, f"found {new} agent(s) running, not yet heard: registered"
-            + (f"; {folded} folder placeholder(s) folded into the real chat" if folded else ""))
+    notes = []
+    if new:
+        notes.append(f"found {new} agent(s) running, not yet heard: registered")
+    if rebound:
+        notes.append(f"reattached {rebound} known agent(s) to their live terminal")
+    if folded:
+        notes.append(f"{folded} folder placeholder(s) folded into the real chat")
+    if notes:
+        log(HANDSFREE_LOG, "; ".join(notes))
     return new
 
 

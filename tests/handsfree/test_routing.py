@@ -163,6 +163,81 @@ class RingNote(unittest.TestCase):
         self.assertFalse(routing.CALL_RING_NOTE.exists())
 
 
+class Discovery(unittest.TestCase):
+    CHAT = "7b3719bf-a63d-4a7f-88f8-352cd40f069f"
+    OTHER = "09bfad58-870c-46a7-8a42-a311084a0c4d"
+
+    def setUp(self):
+        self.speakers = Path(sandbox.HOME) / f"speakers-{self._testMethodName}"
+        self.speakers.mkdir()
+        self.tab = Tab("cursor-term", "236518@827091")
+
+    def discovered(self, *found):
+        terms = mock.Mock()
+        terms.agent_tabs.return_value = []
+        desk = mock.Mock(terminals=terms)
+        desk.windows.return_value = []
+        by_agent = {"claude": list(found)}
+        return (mock.patch.object(routing, "SPEAKERS", self.speakers),
+                mock.patch.object(routing, "desktop", return_value=desk),
+                mock.patch.object(routing, "discover", side_effect=lambda agent, *_args: by_agent.get(agent, [])),
+                mock.patch.object(routing, "log"))
+
+    def test_claudes_live_record_names_a_continued_chat(self):
+        process = mock.Mock(agent="claude", folder=Path("/work/serial_ping_pkg"))
+        with mock.patch.object(routing, "process", return_value=process), \
+                mock.patch.object(routing, "started", return_value=55), \
+                mock.patch("voice.resume.claude_record", return_value=self.CHAT):
+            found = routing.discover("claude", None, [(self.tab, 44)], [])
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0].session, "claude-" + self.CHAT)
+        self.assertEqual((found[0].tab, found[0].pid, found[0].born), (self.tab, 44, 55))
+
+    def test_a_tabless_known_chat_is_reattached_to_its_live_terminal(self):
+        session = "claude-" + self.CHAT
+        routing.Speaker(session, "claude", "serial_ping_pkg", at=1).save(self.speakers / f"{session}.json")
+        live = routing.Speaker(session, "claude", "serial_ping_pkg", self.tab, pid=44, born=55)
+        patches = self.discovered(live)
+        with patches[0], patches[1], patches[2], patches[3]:
+            self.assertEqual(routing.discover_all(), 0)
+        saved = routing.Speaker.load(self.speakers / f"{session}.json")
+        self.assertEqual((saved.tab, saved.pid, saved.born), (self.tab, 44, 55))
+        self.assertGreater(saved.at, 1)
+
+    def test_an_older_chat_in_the_folder_does_not_hide_the_live_chat(self):
+        old = "claude-" + self.OTHER
+        new = "claude-" + self.CHAT
+        routing.Speaker(old, "claude", "serial_ping_pkg", at=1).save(self.speakers / f"{old}.json")
+        live = routing.Speaker(new, "claude", "serial_ping_pkg", self.tab, pid=44, born=55)
+        patches = self.discovered(live)
+        with patches[0], patches[1], patches[2], patches[3]:
+            self.assertEqual(routing.discover_all(), 1)
+        self.assertTrue((self.speakers / f"{old}.json").exists())
+        self.assertEqual(routing.Speaker.load(self.speakers / f"{new}.json").tab, self.tab)
+
+    def test_a_folder_placeholder_in_the_tab_is_replaced_by_the_live_chat(self):
+        placeholder = "claude-_work_serial_ping_pkg"
+        session = "claude-" + self.CHAT
+        routing.Speaker(placeholder, "claude", "serial_ping_pkg", self.tab).save(
+            self.speakers / f"{placeholder}.json")
+        live = routing.Speaker(session, "claude", "serial_ping_pkg", self.tab, pid=44, born=55)
+        patches = self.discovered(live)
+        with patches[0], patches[1], patches[2], patches[3]:
+            self.assertEqual(routing.discover_all(), 1)
+        self.assertFalse((self.speakers / f"{placeholder}.json").exists())
+        self.assertEqual(routing.Speaker.load(self.speakers / f"{session}.json").tab, self.tab)
+
+    def test_two_live_copies_of_one_chat_are_not_picked_between(self):
+        session = "claude-" + self.CHAT
+        routing.Speaker(session, "claude", "serial_ping_pkg", at=1).save(self.speakers / f"{session}.json")
+        one = routing.Speaker(session, "claude", "serial_ping_pkg", self.tab, pid=44, born=55)
+        two = routing.Speaker(session, "claude", "serial_ping_pkg", Tab("tmux", "%8"), pid=66, born=77)
+        patches = self.discovered(one, two)
+        with patches[0], patches[1], patches[2], patches[3]:
+            self.assertEqual(routing.discover_all(), 0)
+        self.assertFalse(routing.Speaker.load(self.speakers / f"{session}.json").tab)
+
+
 class Placing(unittest.TestCase):
     """A dead chat is resumed once. Two live copies are left alone, and a resume that never pins is not started again."""
 

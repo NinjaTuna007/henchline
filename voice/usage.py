@@ -77,6 +77,25 @@ def claude(session: str, status_dir: Path = CLAUDE_STATUS) -> dict:
     }
 
 
+def claude_account(status_dir: Path = CLAUDE_STATUS) -> list[dict]:
+    """Claude's account windows across its live session reports. An older Claude process can rewrite a stale
+    percentage after a newer process has reported more usage. Within one reset window usage only rises, so use the
+    largest percentage reported for the latest reset instead of whichever status file happened to change last."""
+    rows = []
+    for path in status_dir.glob("*.json"):
+        got = claude(f"claude-{path.stem}", status_dir)
+        rows.extend(got.get("limits") or [])
+    found = []
+    for label in (CLAUDE_SESSION, CLAUDE_WEEK):
+        choices = [row for row in rows if row.get("label") == label]
+        if not choices:
+            continue
+        latest_reset = max(int(row.get("resets") or 0) for row in choices)
+        same_window = [row for row in choices if int(row.get("resets") or 0) == latest_reset]
+        found.append(max(same_window, key=lambda row: float(row.get("percent") or 0)))
+    return found
+
+
 def _mtime(path: Path) -> float:
     try:
         return path.stat().st_mtime
@@ -224,7 +243,14 @@ def _windows(limits: dict, now: float | None = None) -> list[dict]:
 
 def _no_credits(limits: dict) -> bool:
     credits = limits.get("credits")
-    return isinstance(credits, dict) and credits.get("has_credits") is False and not credits.get("unlimited")
+    # `has_credits` is the add-on balance, not the included plan. A usable team-plan report can therefore say
+    # false here while still carrying its 5-hour and weekly windows. Only the windowless report means the workspace
+    # itself cannot run Codex (as observed when it is genuinely out).
+    windows = any(isinstance(limits.get(key), dict)
+                  and isinstance(limits[key].get("used_percent"), (int, float))
+                  for key in ("primary", "secondary"))
+    return (isinstance(credits, dict) and credits.get("has_credits") is False
+            and not credits.get("unlimited") and not windows)
 
 
 def codex_account(root: Path = CODEX_SESSIONS, now: float | None = None) -> dict:
@@ -593,16 +619,37 @@ def words(found: dict, which: str) -> str:
     return line
 
 
+def exhausted(agent: str, limits: list[dict], now: float | None = None) -> str:
+    """A short note for a message sent to an account whose reported plan window is full. It is deliberately a
+    report, not a delivery failure: the words still reached the terminal, but the model may be unable to answer."""
+    now = time.time() if now is None else now
+    full = [row for row in limits if isinstance(row, dict)
+            and isinstance(row.get("percent"), (int, float)) and row["percent"] >= 100
+            and (not row.get("resets") or row["resets"] > now)]
+    if not full:
+        return ""
+    name = agent.capitalize()
+    if any(row.get("label") == "Out of credits" for row in full):
+        return f"{name} reports that this workspace is out of credits, so this chat cannot answer."
+    labels = [str(row.get("label") or "usage limit") for row in full]
+    what = labels[0] if len(labels) == 1 else ", ".join(labels[:-1]) + " and " + labels[-1]
+    resets = [int(row["resets"]) for row in full if isinstance(row.get("resets"), (int, float)) and row["resets"]]
+    when = ""
+    if resets:
+        reset = datetime.fromtimestamp(max(resets))
+        today = datetime.fromtimestamp(now).date()
+        when = (f" at {reset:%H:%M}" if reset.date() == today else f" {reset:%a at %H:%M}")
+    return f"{name} reports {what} at 100%, so this chat may not answer until the limit resets{when}."
+
+
 def overview(fresh: bool = False) -> list[dict]:
     """Every AI on the laptop at once, for the phone's Usage tab: each one's plan limits (the account's, not one
     chat's), from its newest report. [{agent, limits, notes}]."""
     found = []
-    newest = sorted(CLAUDE_STATUS.glob("*.json"), key=_mtime, reverse=True)
-    if newest:
-        got = claude(f"claude-{newest[0].stem}")
-        if got.get("limits"):
-            found.append({"agent": "claude", "limits": claude_rows(got["limits"], claude_plan(fresh=fresh)),
-                          "notes": ["From your newest Claude session"]})
+    claude_limits = claude_account()
+    if claude_limits:
+        found.append({"agent": "claude", "limits": claude_rows(claude_limits, claude_plan(fresh=fresh)),
+                      "notes": ["From Claude's live session reports"]})
     codex_card = codex_account()
     if codex_card:
         found.append({"agent": "codex", **codex_card})

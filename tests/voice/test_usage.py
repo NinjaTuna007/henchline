@@ -74,6 +74,21 @@ class Readout(unittest.TestCase):
         self.assertEqual(usage.words({}, "usage"), "Usage hasn't been reported here.")
         self.assertEqual(usage.words({}, "context"), "Context hasn't been reported for this chat.")
 
+    def test_an_exhausted_limit_is_a_chat_note_with_its_reset(self):
+        now = datetime(2026, 11, 29, 23, 0).timestamp()
+        reset = datetime(2026, 11, 30, 0, 30).timestamp()
+        note = usage.exhausted("claude", [
+            {"label": "Current session", "percent": 100, "resets": reset},
+            {"label": "Current week (all models)", "percent": 41, "resets": reset}], now=now)
+        self.assertEqual(note, "Claude reports Current session at 100%, so this chat may not answer until the "
+                               "limit resets Mon at 00:30.")
+        self.assertEqual(usage.exhausted("claude", [
+            {"label": "Current session", "percent": 99, "resets": reset}], now=now), "")
+
+    def test_out_of_credits_is_distinct_from_a_full_plan_window(self):
+        note = usage.exhausted("codex", [{"label": "Out of credits", "percent": 100, "resets": 0}])
+        self.assertEqual(note, "Codex reports that this workspace is out of credits, so this chat cannot answer.")
+
 
 if __name__ == "__main__":
     unittest.main()
@@ -137,6 +152,26 @@ class ClaudePanel(unittest.TestCase):
         labels = [l["label"] for l in usage.claude(f"claude-{uuid}")["limits"]]
         self.assertEqual(labels, ["Current session", "Current week (all models)"])
 
+    def test_account_uses_the_highest_report_in_the_latest_reset_window(self):
+        import json
+        import tempfile
+        from pathlib import Path
+        root = Path(tempfile.mkdtemp())
+
+        def report(uuid, session, week, reset):
+            (root / f"{uuid}.json").write_text(json.dumps({"rate_limits": {
+                "five_hour": {"used_percentage": session, "resets_at": reset},
+                "seven_day": {"used_percentage": week, "resets_at": reset}}}))
+
+        report("11111111-1111-4111-8111-111111111111", 98, 41, 4_000_000_000)
+        report("22222222-2222-4222-8222-222222222222", 56, 34, 4_000_000_000)
+        self.assertEqual([(r["label"], r["percent"]) for r in usage.claude_account(root)],
+                         [("Current session", 98.0), ("Current week (all models)", 41.0)])
+
+        # A reset really does lower the value: an older window's high-water mark must not leak into the new one.
+        report("33333333-3333-4333-8333-333333333333", 3, 2, 4_100_000_000)
+        self.assertEqual([r["percent"] for r in usage.claude_account(root)], [3.0, 2.0])
+
 
 def _rollout(root, day, name, lines):
     folder = root / "2026" / "11" / day
@@ -186,6 +221,14 @@ class CodexAccount(unittest.TestCase):
         card = usage.codex_account(self.root)
         self.assertEqual([l["label"] for l in card["limits"]], ["5-hour session", "Week"])
         self.assertEqual(card["notes"], ["Plan: team"])
+
+    def test_included_plan_windows_work_without_add_on_credits(self):
+        included = {**WINDOWS, "credits": {"has_credits": False, "unlimited": False, "balance": None}}
+        _rollout(self.root, "21", "b", [("2026-11-21T18:25:00Z", included)])
+        card = usage.codex_account(self.root)
+        self.assertEqual([(l["label"], l["percent"]) for l in card["limits"]],
+                         [("5-hour session", 12.0), ("Week", 37.0)])
+        self.assertNotIn(usage.OUT_OF_CREDITS, card["notes"])
 
     def test_no_reports(self):
         self.assertEqual(usage.codex_account(self.root), {})

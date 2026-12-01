@@ -820,7 +820,33 @@ def to_agent(words: str, session: str, heard: Heard, switch: bool = True, urgent
     if not delivery:
         return "", "Not sent: " + (delivery.why or f"{own_name()} couldn't type it into the agent.")
     got = target or last_speaker()
-    return (got.spoken() if got else "your agent"), getattr(delivery, "why", "")
+    note = getattr(delivery, "why", "")
+    if heard is Heard.TEXTED and got:
+        limit = usage_limit_note(got)
+        note = " ".join(part for part in (note, limit) if part)
+    return (got.spoken() if got else "your agent"), note
+
+
+def usage_limit_note(target: Speaker) -> str:
+    """What a phone text should show when it reached an agent whose reported account window is full. A usage
+    read must never turn an already delivered message into an error; Cursor's first read may take up to 20 s and
+    is then cached for ten minutes, as on the Usage tab."""
+    try:
+        if target.agent == "claude":
+            # A local model run through Claude's terminal protocol has a status record but no cloud rate limits.
+            # Do not attach another Claude session's cloud-account warning to that local chat.
+            reported = usage.claude(target.session)
+            limits = usage.claude_account() if reported.get("limits") else []
+        elif target.agent == "codex":
+            limits = usage.codex(target.session).get("limits") or []
+        elif target.agent == "cursor":
+            limits, _ = usage.cursor_plan()
+        else:
+            limits = []
+        return usage.exhausted(target.agent, limits)
+    except Exception as exc:  # noqa: BLE001 - delivery already happened; usage is only an advisory note
+        log(HANDSFREE_LOG, f"usage after a phone text couldn't be read ({type(exc).__name__})")
+        return ""
 
 
 SIGNED_ORIGIN = ""   # with --api-v1: this host's own address (host.json), for requests a paired phone signed

@@ -139,16 +139,34 @@ class ToAgent(unittest.TestCase):
             deliver.assert_not_called()
 
     def test_typed_to_exactly_that_agent(self):
-        target = mock.Mock(session="claude-1", spoken=lambda: "Claude")
+        target = mock.Mock(session="claude-1", agent="claude", spoken=lambda: "Claude")
         with mock.patch.object(server, "recent_speakers", return_value=[target]), \
                 mock.patch.object(server.routing, "reachable", return_value=True), \
                 mock.patch.object(server.routing, "place", return_value=""), \
                 mock.patch.object(server.routing, "switch_to") as switch, \
-                mock.patch.object(server.routing, "deliver", return_value=True) as deliver:
+                mock.patch.object(server.routing, "deliver", return_value=True) as deliver, \
+                mock.patch.object(server, "usage_limit_note", return_value=""):
             self.assertEqual(server.to_agent("hi", "claude-1", server.Heard.TEXTED, False), ("Claude", ""))
             deliver.assert_called_once_with("hi", server.Heard.TEXTED, to=target, urgent=False, sender=None,
                                             ear=server.Ears.LAPTOP, said_at=None)
             switch.assert_not_called()
+
+    def test_a_text_that_reaches_an_exhausted_agent_carries_a_chat_note(self):
+        target = mock.Mock(session="claude-1", agent="claude", spoken=lambda: "Claude")
+        warning = "Claude reports Current session at 100%, so this chat may not answer until the limit resets."
+        with mock.patch.object(server, "recent_speakers", return_value=[target]), \
+                mock.patch.object(server.routing, "reachable", return_value=True), \
+                mock.patch.object(server.routing, "place", return_value=""), \
+                mock.patch.object(server.routing, "deliver", return_value=True), \
+                mock.patch.object(server, "usage_limit_note", return_value=warning):
+            self.assertEqual(server.to_agent("hi", "claude-1", server.Heard.TEXTED, False), ("Claude", warning))
+
+    def test_a_local_claude_protocol_chat_does_not_get_the_cloud_accounts_warning(self):
+        target = mock.Mock(session="claude-1", agent="claude")
+        with mock.patch.object(server.usage, "claude", return_value={"model": "local", "limits": []}), \
+                mock.patch.object(server.usage, "claude_account") as account:
+            self.assertEqual(server.usage_limit_note(target), "")
+        account.assert_not_called()
 
 
 class Others(unittest.TestCase):
