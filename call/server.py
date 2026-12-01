@@ -73,7 +73,7 @@ from voice.state import (AWAY, RENAMED, BY_HANDSFREE, CALL, CALL_BUTTON_ONLY, CA
                          CALL_PORT, CALL_PUSH, CALL_INTERRUPT, CALL_CUT_IN, CALL_CHECK, CLAUDE_MODE,
                          CALL_RING, CALL_RINGER, CALL_RING_NOTE, CALL_RING_PROBES, CALL_TLS, HANDSFREE_LOG, HANDSFREE_MODE,
                          PHONE_MIC, PHONE_SPEAKER, PHONE_SPEAKER_MONITOR, Phase, Playing, SENT, SPEAKERS,
-                         SPOOL, Sent, Speaker, in_call, last_speaker, log, phase_now, read_json,
+                         SPOOL, Sent, Speaker, in_call, last_line, last_speaker, log, phase_now, read_json,
                          recent_speakers, turn_on_handsfree, file_lock, write_json)
 
 MIC_RATE = 16000  # what the page sends: what hands-free listens at
@@ -653,7 +653,9 @@ def agents() -> dict:
                "team": teams.get(s.session, ""),
                "boss": bosses.get(s.session, ""),
                # a workflow running in it: shown in place of the chat's last line on the phone's list
-               "workflow": workflows.live(s.session) if s.agent == "claude" else None}
+               "workflow": workflows.live(s.session) if s.agent == "claude" else None,
+               # last hands-free / talkback / PTT line for the chat-list row (not a full duplex mirror)
+               "last": last_line(s.session)}
               for s in recent_speakers() if routing.reachable(s)]
     for entry in listed:
         entry["state"] = "running"
@@ -731,7 +733,8 @@ def others(listed: set[str], over: list[str], within: float = RECENT_CHAT) -> li
         if speaker:
             with contextlib.suppress(Exception):
                 name += chat_named(speaker)
-        out.append({"session": session, "name": name, "state": "ended" if session in ended else "gone"})
+        out.append({"session": session, "name": name, "state": "ended" if session in ended else "gone",
+                    "last": last_line(session)})
     return out
 
 

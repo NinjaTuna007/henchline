@@ -26,7 +26,7 @@ from voice.desktop import Tab, current as desktop, cursor_bridge, cursor_cdp
 from voice.state import (AWAY, BY_HANDSFREE, CALL_CUT_IN, CALL_HANGUP, CALL_INTERRUPT, CALL_PINNED, CALL_RING_NOTE,
                          CALL_TOLD, CHAT_KEY, HANDSFREE_LOG, HEARD_FROM_SCRIPTS, INTRODUCED, LAST, LISTEN, SPEAKERS,
                          SPEAKER_MEMORY, STATE, Ears, Phase, Sent, Speaker, file_lock, in_call, last_speaker, log,
-                         read_json, recent_speakers, renamed, set_phase, set_target)
+                         read_json, recent_speakers, record_last, renamed, set_phase, set_target)
 
 SAY = Path(__file__).resolve().parents[2] / "talkback/scripts/say.py"
 AFTER_SWITCH = 30.0  # seconds to start talking after "Now talking to …"
@@ -1051,12 +1051,21 @@ def deliver_words(text: str, heard: Heard, to: Speaker | None = None, urgent: bo
                 return refuse(Refusal.CURSOR_REFUSED, f"Cursor didn't take that: {why}.", quiet)
             if not report:  # a child's report is not the user answering, and not a line in the call chat
                 Sent(speaker.agent, heard.value, session=speaker.session, words=text if in_call() else "").save()
+                record_last(speaker.session, text, mine=True, agent=speaker.agent)
             if not command:
                 introduced(speaker, heard)
                 told_on_call(speaker, heard)
             return Delivery.done()
         # Without the port: that chat to the front, then keys into the raised window (needs the screen unlocked)
-        if chat and not cursor_bridge.open_chat(speaker.where, chat, strict=True):
+        if not chat:
+            # A window/folder key has no composer id. Typing into the window lands in whichever chat is focused,
+            # and that chat's handsfree text comes back under its own id (Status? stayed in owtt, reply in the
+            # serial_ping_pkg chat, 2026-12-02).
+            log(HANDSFREE_LOG, f"Cursor session {speaker.session[:48]} has no chat id: nothing typed into the window")
+            return refuse(Refusal.CURSOR_CHAT_NOT_OPENED,
+                          "That phone chat is the Cursor window, not one composer chat. "
+                          "Text the agent chat itself so the reply stays in the same conversation.", quiet)
+        if not cursor_bridge.open_chat(speaker.where, chat, strict=True):
             # Never into whatever chat is open instead: that may be another agent's
             log(HANDSFREE_LOG, f"Cursor bridge couldn't open chat {chat[:8]} in {speaker.where}: nothing typed")
             return refuse(Refusal.CURSOR_CHAT_NOT_OPENED,
@@ -1071,6 +1080,7 @@ def deliver_words(text: str, heard: Heard, to: Speaker | None = None, urgent: bo
         log(HANDSFREE_LOG, f"sent to cursor window {speaker.where}" if ok else "Cursor delivery failed")
         if ok and not report:
             Sent(speaker.agent, heard.value, session=speaker.session, words=text if in_call() else "").save()
+            record_last(speaker.session, text, mine=True, agent=speaker.agent)
         if ok and not command:
             introduced(speaker, heard)
             told_on_call(speaker, heard)
@@ -1170,6 +1180,7 @@ def deliver_words(text: str, heard: Heard, to: Speaker | None = None, urgent: bo
     log(HANDSFREE_LOG, f"sent to {speaker.agent} {tab.address}" + (" (enter until the queue is clear)" if again else ""))
     if not report:
         Sent(speaker.agent, heard.value, session=speaker.session, words=text if in_call() else "").save()
+        record_last(speaker.session, text, mine=True, agent=speaker.agent)
     if not command:
         introduced(speaker, heard)
         told_on_call(speaker, heard)

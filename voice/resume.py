@@ -155,7 +155,9 @@ def holds_store(pid: int, chat: str) -> bool:
             target = os.readlink(link)
         except OSError:
             continue
-        if chat in target and target.endswith("store.db"):
+        # The Cursor CLI keeps store.db open. A Grok Build chat keeps session-leases/<id>.lock instead,
+        # and does not put the id in its environment.
+        if target.endswith(f"/session-leases/{chat}.lock") or (chat in target and target.endswith("store.db")):
             return True
     return False
 

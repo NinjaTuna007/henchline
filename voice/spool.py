@@ -14,7 +14,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from voice.desktop import Tab
-from voice.state import HOLDS, SPOOL, TALKBACK_LOG, log, read_json, tab_from, write_json
+from voice.state import HOLDS, SPOOL, TALKBACK_LOG, log, read_json, record_last, tab_from, write_json
 
 HOLD = 90  # seconds a held clip waits for its session before it is dropped
 SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
@@ -55,6 +55,9 @@ def add(clip: Clip, at_ns: int | None = None) -> Path:
     """Queue the clip; `at_ns` places it among the others, default now."""
     path = SPOOL / f"{at_ns or time.time_ns()}-{os.getpid()}.json"
     clip.save(path)
+    # Phone list preview: what this agent is saying, without a full duplex chat mirror
+    if clip.session and clip.sentences:
+        record_last(clip.session, " ".join(clip.sentences), mine=False, agent=clip.agent)
     return path
 
 

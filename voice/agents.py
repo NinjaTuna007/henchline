@@ -40,10 +40,13 @@ class Process:
 
     @property
     def agent(self) -> str:
-        # `grok` is a shell script that execs `agent-host`. The process we see is `agent-host agent`, and the
-        # second word is also the Cursor CLI's name, so that word must not make this process a Cursor chat.
-        if self.words and Path(self.words[0]).name in ("grok", "agent-host"):
+        # `grok` execs `agent-host`. The interactive chat is `agent-host` alone: Henchline already knows those
+        # chats as Cursor. The ACP helper starts `grok agent stdio`, which is `agent-host` then `agent`: that
+        # second word is also the Cursor CLI's name, and must not make the helper a Cursor chat.
+        if self.words and Path(self.words[0]).name == "grok":
             return ""
+        if self.words and Path(self.words[0]).name == "agent-host":
+            return "" if len(self.words) > 1 and self.words[1] == "agent" else "cursor"
         for word in self.words:
             for pattern, name in AGENT_PROCESSES:
                 if pattern.search(word):
@@ -129,6 +132,15 @@ def agent_where() -> str:
     label = os.environ.get("CURSOR_WORKSPACE_LABEL", "")
     if label:
         return label
+    # Sandbox tool calls sometimes omit the label; without it the speaker is named by the git folder
+    # (serial_ping_pkg) while discover names the window (owtt (Workspace)), so the window placeholder never
+    # folds into the real chat and phone replies split (2026-12-02).
+    if in_cursor_sandbox():
+        chat = os.environ.get("CURSOR_CONVERSATION_ID") or ""
+        if chat:
+            from voice.desktop import cursor_bridge
+            if name := cursor_bridge.workspace_of(chat):
+                return name
     folder = agent_folder()
     return "home" if folder == Path.home() else folder.name
 

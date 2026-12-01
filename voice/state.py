@@ -197,6 +197,9 @@ CALL_PINNED = STATE / "call.pinned"  # the agent picked on this call: another sp
 # A voice message not yet typed after this long is dropped, never typed late: the phone stops waiting at 180 s
 VOICE_NOTE_STALE = 150  # voice messages from the phone, waiting for hands-free to transcribe them
 TEXTS = STATE / "texts"  # each text an agent sent the phone (`handsfree text`): its id, who, and how far it got
+# Last few lines per chat (hands-free / PTT / talkback), for the phone's chat-list row — not a full mirror
+LAST_LINES = STATE / "chat.last"
+LAST_LINES_KEEP = 3  # how many lines each chat keeps
 CALL_MIRROR = STATE / "call.mirror"  # a Claude Code session's terminal side, for the call's chat (call/hooks/mirror.py)
 CALL_ORIGIN = STATE / "call.origin"  # the call page's https address, as the phone reached it: links to files
 CALL_PORT = 8790
@@ -523,16 +526,25 @@ class Speaker:
                 continue
             in_tab = bool(self.tab) and other.tab == self.tab
             # In the Cursor editor, a window's record found before any of its chats spoke goes; another chat in that
-            # window, with its own chat id, is another agent and stays
-            in_editor = (not self.tab and not other.tab and other.where == self.where
-                         and not CHAT_KEY.search(other.session))
+            # window, with its own chat id, is another agent and stays. The phone follows the real chat: without
+            # renamed(), Status? stayed under the window key and the reply landed in the composer chat (2026-12-02).
+            in_editor = (not self.tab and not other.tab and CHAT_KEY.search(self.session)
+                         and not CHAT_KEY.search(other.session)
+                         and (other.where == self.where or self._window_holds(other.where)))
             if in_tab or in_editor:
                 path.unlink(missing_ok=True)
                 # The phone's chat with it follows it to its own key: only from a key it was found under (its
                 # folder, never another session's own id: a new session in that tab is another conversation), in
                 # the same folder (a tmux pane id reused after a restart is someone else)
-                if in_tab and not CHAT_KEY.search(other.session) and other.where == self.where:
+                if not CHAT_KEY.search(other.session) and (in_editor or (in_tab and other.where == self.where)):
                     renamed(other.session, self.session)
+
+    def _window_holds(self, window_where: str) -> bool:
+        """Is this editor chat in the Cursor window whose workspace label is `window_where`?"""
+        if not window_where:
+            return False
+        from voice.desktop import cursor_bridge
+        return cursor_bridge.workspace_of(cursor_bridge.chat_of(self.session)) == window_where
 
     def spoken(self) -> str:
         """How the agent is named out loud: "Claude, in pc diagnostics"."""
@@ -608,3 +620,37 @@ def forget_renamed(key: str) -> None:
 def recent_speakers() -> list[Speaker]:
     found = (Speaker.load(path) for path in SPEAKERS.glob("*.json"))
     return [s for s in found if s and time.time() - s.at < SPEAKER_MEMORY]
+
+
+def record_last(session: str, text: str, *, mine: bool, agent: str = "") -> None:
+    """Keep the last few lines for a chat on the phone's list (who said what, newest last). `at` is ms, as the app
+    stores chat times. Skips the switchboard and empty words."""
+    words = text.strip()
+    if not session or not words or session.startswith(f"{BY_HANDSFREE}-") or session == BY_HANDSFREE:
+        return
+    LAST_LINES.mkdir(parents=True, exist_ok=True)
+    path = LAST_LINES / f"{session}.json"
+    who = "you" if mine else (agent.capitalize() if agent else session.split("-", 1)[0].capitalize())
+    with file_lock(LAST_LINES / f"{session}.lock"):
+        lines = read_json(path).get("lines") if path.exists() else None
+        if not isinstance(lines, list):
+            lines = []
+        lines.append({"from": who, "text": words, "mine": mine, "at": int(time.time() * 1000)})
+        write_json(path, {"lines": lines[-LAST_LINES_KEEP:]}, private=True)
+
+
+def last_line(session: str) -> dict | None:
+    """The newest kept line for that chat, or None."""
+    lines = recent_lines(session)
+    return lines[-1] if lines else None
+
+
+def recent_lines(session: str) -> list[dict]:
+    """The kept lines for that chat, oldest first (at most LAST_LINES_KEEP)."""
+    if not session:
+        return []
+    data = read_json(LAST_LINES / f"{session}.json")
+    lines = data.get("lines") if isinstance(data, dict) else None
+    if not isinstance(lines, list):
+        return []
+    return [line for line in lines if isinstance(line, dict) and str(line.get("text") or "").strip()]

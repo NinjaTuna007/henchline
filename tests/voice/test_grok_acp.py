@@ -125,7 +125,8 @@ class Protocol(unittest.TestCase):
     def test_the_driver_script_is_grok_and_a_bare_grok_is_not(self):
         self.assertEqual(Process(1, ["python3", "/home/shekharu/henchline/voice/grok_acp.py"]).agent, "grok")
         self.assertEqual(Process(1, ["/home/shekharu/.local/bin/grok", "agent"]).agent, "")
-        self.assertEqual(Process(1, ["/home/shekharu/.grok/bin/agent-host", "agent", "stdio"]).agent, "")
+        self.assertEqual(Process(1, ["/home/shekharu/.grok/bin/agent-host", "agent"]).agent, "")
+        self.assertEqual(Process(1, ["/home/shekharu/.grok/bin/agent-host"]).agent, "cursor")
         self.assertEqual(Process(1, ["/home/shekharu/.local/bin/cursor-agent", "--force"]).agent, "cursor")
 
     def test_allow_once_is_chosen_ahead_of_allow_always(self):

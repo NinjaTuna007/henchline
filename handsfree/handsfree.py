@@ -120,7 +120,7 @@ from call.host_config import own_name  # noqa: E402
 from voice.speech import whisper  # noqa: E402
 from voice.state import (ANNOUNCE, AWAY, BY_HANDSFREE, CALL_CHECK, CALL_HANGUP, CALL_MIRROR, CALL_ORIGIN, CALL_RING, CALL_RINGER,  # noqa: E402
                          CHAT_KEY, CLOSE, HANDSFREE_LOG, HANDSFREE_ON, TEXTS, VOICE_NOTE_STALE, VOICE_NOTES, read_json,
-                         recent_speakers,
+                         recent_speakers, record_last,
                          LISTEN, SPEAKERS, Speaker, in_call, log,
                          release_phase, turn_on_handsfree, write_json)
 from voice.agents import identity  # noqa: E402
@@ -406,6 +406,7 @@ def text(words: str, until_read: float = 0, until: str = "read", as_session: str
     expire_queued()
     write_json(TEXTS / f"{tid}.json", {"id": tid, "agent": agent, "session": session, "status": "sent",
                                        "at": time.time(), "words": words}, private=True)
+    record_last(session, words, mine=False, agent=agent)
     sent = False
     if in_call():  # the chat shows it within a moment
         write_json(CALL_MIRROR / f"{time.time_ns()}.json", {"session": session, "from": agent.capitalize(),

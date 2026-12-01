@@ -524,6 +524,22 @@ class Refusals(unittest.TestCase):
             self.assertIs(quiet.refusal, Refusal.NOBODY)
             said.assert_not_called()
 
+    def test_a_cursor_window_key_is_not_typed_into_whichever_composer_is_focused(self):
+        # Phone chat cursor-_owtt_Workspace_ has no composer id; typing the window would dump into the focused
+        # chat and the reply would come back under that chat's id (2026-12-02).
+        from voice.delivery import Refusal
+        from voice.state import Speaker
+        window = Speaker("cursor-_owtt_Workspace_", "cursor", "owtt (Workspace)")
+        with mock.patch.object(routing, "place", return_value=""), \
+                mock.patch.object(routing, "say") as said, \
+                mock.patch.object(routing.subprocess, "run") as typed:
+            got = routing.deliver_words("Status?", routing.Heard.TEXTED, to=window)
+        self.assertFalse(got)
+        self.assertIs(got.refusal, Refusal.CURSOR_CHAT_NOT_OPENED)
+        self.assertIn("Cursor window", got.why)
+        typed.assert_not_called()
+        said.assert_called_once_with(got.why)
+
     def test_two_threads_each_get_their_own_reason(self):
         from voice.state import Speaker
         gone = Speaker("claude-gone", "claude", "job", Tab("tmux", "%1"))

@@ -20,6 +20,24 @@ class ProjectNames(unittest.TestCase):
         self.assertEqual(cursor_bridge.chat_of("cursor-_robotproj"), "")
 
 
+class AgentWhere(unittest.TestCase):
+    """Editor chats without CURSOR_WORKSPACE_LABEL still name the window, so placeholders can fold."""
+
+    def test_bridge_workspace_when_the_label_is_missing(self):
+        import os
+        from pathlib import Path
+        from unittest.mock import patch
+        from voice import agents
+        chat = "412a70d3-1045-4d95-93db-1c1ab77e8272"
+        env = {"CURSOR_CONVERSATION_ID": chat}
+        with patch.dict(os.environ, env, clear=False), \
+                patch.object(agents, "in_cursor_sandbox", return_value=True), \
+                patch.object(cursor_bridge, "workspace_of", return_value="owtt (Workspace)"), \
+                patch.object(agents, "agent_folder", return_value=Path("/x/serial_ping_pkg")):
+            os.environ.pop("CURSOR_WORKSPACE_LABEL", None)
+            self.assertEqual(agents.agent_where(), "owtt (Workspace)")
+
+
 class DeadWindow(unittest.TestCase):
     def test_a_dead_note_is_not_a_second_window(self):
         import tempfile

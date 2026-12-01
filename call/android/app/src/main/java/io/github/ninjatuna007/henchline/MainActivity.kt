@@ -831,6 +831,7 @@ class MainActivity : Activity() {
         names = (0 until list.length()).associate {
             list.getJSONObject(it).getString("session") to list.getJSONObject(it).getString("name")
         }
+        takeLasts(list)
         prefs().edit().putString("crew", list.toString()).apply()  // to pick from, and text, off a call
         val now = status.optString("current")
         // Looking at the call (or answering a ring, once): the screen follows the switch
@@ -879,7 +880,7 @@ class MainActivity : Activity() {
             })
         }
         class Chat(val session: String, val agent: String, val project: String, val last: JSONObject?, val found: String, val state: String = "")
-        var chats = names.map { (session, name) -> Chat(session, name.substringBefore(","), Strays.projectOf(name), Chats.last(this, session), "") }
+        var chats = names.map { (session, name) -> Chat(session, name.substringBefore(","), Strays.projectOf(name), fresherLast(session), "") }
         // Chats an agent texted lately that the laptop's crew list doesn't name: named from the session ("cursor-_tmp");
         // older ones stay out of the list (long-press clears one that's in it). Not hands-free's own: it is the
         // switchboard, not an agent (its "Now talking to …" notices from calls, 2026-11-16)
@@ -892,8 +893,8 @@ class MainActivity : Activity() {
                 (Chats.last(this, s)?.optLong("at") ?: 0) > System.currentTimeMillis() - 3 * 86_400_000L }.map { session ->
             // A timer's or a script's texts have their own group: no agent is behind them to put on the crew list
             // named by its sender (the user's pick, 2026-11-22): "Reminders" for the laptop's own notices
-            if (isReminders(session)) Chat(session, "Reminders", HostChatRules.remindersFrom(session), Chats.last(this, session), "")
-            else Strays.describe(session, others[session]).let { Chat(session, it.agent, it.project, Chats.last(this, session), "", it.state) }
+            if (isReminders(session)) Chat(session, "Reminders", HostChatRules.remindersFrom(session), fresherLast(session), "")
+            else Strays.describe(session, others[session]).let { Chat(session, it.agent, it.project, fresherLast(session), "", it.state) }
         }
         // One that texted since the crew was last asked: likely an agent just started from a new chat, under its own
         // key now (the user's catch, 2026-11-16: unnamed until the app was reopened): asked at once, which also moves
@@ -3992,6 +3993,7 @@ class MainActivity : Activity() {
             a.optString("boss").takeIf { it.isNotEmpty() }?.let { a.getString("session") to it } } }.toMap()
         takeEnded(answer)
         takeOthers(answer)
+        takeLasts(found)  // after others: gone chats carry last too
         flows = (0 until found.length()).mapNotNull { i -> found.getJSONObject(i).let { a ->
             a.optJSONObject("workflow")?.let { a.getString("session") to it } } }.toMap()
         prefs().edit().putString("crew", found.toString()).apply()
@@ -4001,6 +4003,28 @@ class MainActivity : Activity() {
     private var teams: Map<String, String> = emptyMap()  // a chat's crew role, by session: its hard hat ("manager", "crew")
     private var bosses: Map<String, String> = emptyMap()  // a crew chat's manager, by session: nested under that row
     private var ended: Set<String> = emptySet()  // helpers whose work is over (the laptop says): off the list, still searchable
+    private var lasts: Map<String, JSONObject> = emptyMap()  // laptop's last hands-free/talkback line per chat (list row)
+
+    /** Crew (and others) `last` lines for the chat-list row when the phone has nothing newer stored. */
+    private fun takeLasts(agents: JSONArray) {
+        val fromAgents = (0 until agents.length()).mapNotNull { i ->
+            agents.getJSONObject(i).let { a -> a.optJSONObject("last")?.let { a.getString("session") to it } }
+        }.toMap()
+        val fromOthers = others.mapNotNull { (session, info) -> info.optJSONObject("last")?.let { session to it } }.toMap()
+        lasts = fromOthers + fromAgents
+    }
+
+    /** Local chat history wins when newer; otherwise the laptop's last line (PTT / talkback / hands-free). */
+    private fun fresherLast(session: String): JSONObject? {
+        val local = Chats.last(this, session)
+        val remote = lasts[session] ?: others[session]?.optJSONObject("last")
+        return when {
+            local == null -> remote
+            remote == null -> local
+            remote.optLong("at") > local.optLong("at") -> remote
+            else -> local
+        }
+    }
 
     /** The laptop's list of chats whose work is over (a helper ended, or reaped when its terminal went): kept only when
      *  the answer carries one, so an older laptop leaves the list as it was. */
