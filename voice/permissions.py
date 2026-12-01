@@ -198,6 +198,8 @@ def child_flags(agent: str, boss_level: int, boss_codex: dict | None = None) -> 
         if boss_level >= 2:
             return ["--force"]
         return None if cursor_runs_everything() else []
+    if agent == "grok":  # ACP has no screen to approve on, so a boss that asks cannot start one
+        return ["--always-approve"] if boss_level >= 2 else None
     if agent == "codex":
         if boss_level < 2:
             return list(CODEX_ASKING[max(0, boss_level)])

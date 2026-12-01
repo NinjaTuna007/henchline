@@ -7,6 +7,7 @@ from pathlib import Path
 
 from tests import sandbox  # noqa: F401
 from voice import cursor_cli
+from voice.desktop import tmux
 
 GROK = {"id": "grok-4.7", "name": "Grok 4.7", "on": True, "params": [
     {"id": "context", "name": "Context", "kind": "enum",
@@ -62,6 +63,34 @@ class Menu(unittest.TestCase):
         got = cursor_cli.reading("Grok 4.7 500K Extra High Fast", [GROK])
         self.assertEqual(got, {"model": "grok-4.7",
                                "params": {"context": "500k", "reasoning_effort": "xhigh", "fast": "true"}})
+
+    def test_the_grok_footer_is_the_model_and_the_effort(self):
+        footer = "  ╰──────── Grok 4.7 (xhigh) · always-approve ──╯"
+        status = cursor_cli.status_of([footer])
+        self.assertEqual(status, "Grok 4.7 (xhigh)")
+        got = cursor_cli.reading(status, [GROK])
+        self.assertEqual(got, {"model": "grok-4.7", "params": {"reasoning_effort": "xhigh"}})
+        high = cursor_cli.reading("Grok 4.7 (high)", [GROK])
+        self.assertEqual(high["params"], {"reasoning_effort": "high"})
+        grok46 = {"id": "grok-4.6", "name": "Grok 4.6", "params": [
+            {"id": "effort", "name": "Effort", "kind": "enum",
+             "values": [{"value": "low", "name": "Low"}, {"value": "high", "name": "High"},
+                        {"value": "xhigh", "name": "Extra High"}]},
+        ]}
+        older = cursor_cli.reading("Grok 4.6 (high)", [grok46])
+        self.assertEqual(older, {"model": "grok-4.6", "params": {"effort": "high"}})
+
+    def test_the_old_run_everything_line_still_reads(self):
+        self.assertEqual(cursor_cli.status_of(["  Auto · 3%                    Run Everything"]), "Auto")
+
+    def test_the_cursor_cli_model_list_parses(self):
+        listing = "auto - Auto (current, default)\ncomposer-2.5 - Composer 2.5\n" \
+                  "grok-4.7-high-fast - Grok 4.7  High Fast\u200b\u200b\nAvailable models\n"
+        self.assertEqual(tmux.parse_cursor_models(listing), [
+            {"id": "auto", "name": "Auto"},
+            {"id": "composer-2.5", "name": "Composer 2.5"},
+            {"id": "grok-4.7-high-fast", "name": "Grok 4.7 High Fast"},
+        ])
 
     def test_a_slash_command_in_the_words_is_broken(self):
         got = cursor_cli.disarm("fix the /model filter please")

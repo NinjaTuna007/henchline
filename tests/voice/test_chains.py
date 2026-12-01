@@ -819,6 +819,21 @@ class AskSubmitted(unittest.TestCase):
             self.assertTrue(tmux.submit_pending(Tab("tmux", "%7"), "[henchline · deploy]", pause=0))
         self.assertEqual(pressed, [("send-keys", "-t", "%7", "Enter")])
 
+    def test_the_grok_build_box_is_read_too(self):
+        from voice.desktop import tmux
+        top = "  ╭" + "─" * 40 + "╮"
+        bottom = "  ╰" + "─" * 8 + " Grok 4.7 (high) · always-approve " + "─" * 6 + "╯"
+        stuck = ["  Earlier.", top, "  │ ❯ [henchline · deploy] You were started by another agent.", bottom, "",
+                 "  Shift+Tab:mode"]
+        sent = ["  [henchline · deploy] You were started by another agent.", top, "  │ ❯ Build anything", bottom]
+        here = threading.current_thread()
+        screens = iter(["\n".join(stuck), "\n".join(sent)])
+        pressed = []
+        with mock.patch.object(tmux, "out", side_effect=lambda *a: next(screens) if threading.current_thread() is here else ""), \
+                mock.patch.object(tmux, "tmux", side_effect=lambda *a: pressed.append(a) if threading.current_thread() is here else None):
+            self.assertTrue(tmux.submit_pending(Tab("tmux", "%7"), "[henchline · deploy]", pause=0))
+        self.assertEqual(pressed, [("send-keys", "-t", "%7", "Enter")])
+
     def test_a_box_that_never_empties_is_a_failure(self):
         from voice.desktop import tmux
         with mock.patch.object(tmux, "out", return_value="\n".join(self.STUCK)), mock.patch.object(tmux, "tmux"):

@@ -50,7 +50,7 @@
                                        doesn't sleep by itself until it is delivered (a wake-up call); a
                                        closed lid still suspends it. Prints its id
     handsfree remind list | cancel ID   the reminders set, and taking one back
-    handsfree deploy --agent claude|cursor|codex --folder PATH [--name LABEL] --ask WORDS
+    handsfree deploy --agent claude|cursor|codex|grok --folder PATH [--name LABEL] --ask WORDS
                                        start that agent in a new tmux pane in PATH
                                        (a folder that agent already trusts; never
                                        a resumed chat) and type WORDS. The

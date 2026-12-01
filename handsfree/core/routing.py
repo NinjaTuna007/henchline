@@ -1146,8 +1146,17 @@ def deliver_words(text: str, heard: Heard, to: Speaker | None = None, urgent: bo
     # A child's successful type and its correction journal line share the close lock. Ending either sees and
     # reports these words, or closes first and makes type_line fail: there is no accepted-but-unreported gap.
     with chains.delivery_guard(speaker.session, tab.address, speaker.pid) as remember:
-        # tmux, Konsole and a Cursor terminal steer with "again"; a plain X11 terminal types just the words
-        typed = terminals.type_line(tab, message, again=again, taken=taken) if again else terminals.type_line(tab, message)
+        # Grok's pane is an ACP transcript. The words are one prompt, not keystrokes.
+        if speaker.agent == "grok":
+            from voice.grok_acp import deliver
+            typed = deliver(tab.address, message)
+            if not typed:
+                log(HANDSFREE_LOG, f"grok {tab.address} has no ACP session")
+                return refuse(Refusal.AGENT_GONE, "I heard you, but that grok helper has no session to send it to.",
+                              quiet)
+        else:
+            # tmux, Konsole and a Cursor terminal steer with "again"; a plain X11 terminal types just the words
+            typed = terminals.type_line(tab, message, again=again, taken=taken) if again else terminals.type_line(tab, message)
         if typed and remember:
             remember(text)
     from voice.desktop import cursor_term

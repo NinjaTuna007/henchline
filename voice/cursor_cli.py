@@ -25,6 +25,8 @@ OPEN = ("Edit Parameters", "Tab to modify", "Filter:")
 STEP = 0.25  # the editor drops keys that arrive together
 # The CLI lists Auto as the slug "auto". Cursor's catalog calls that same model "default".
 ALIASES = {"auto": "default"}
+# Grok 4.7 calls the effort reasoning_effort, some builds reasoning, 4.6 and 4.5 effort.
+EFFORT_IDS = ("reasoning_effort", "reasoning", "effort")
 
 
 def menu(catalog: list[dict], slugs: list[str]) -> list[dict]:
@@ -70,6 +72,19 @@ def reading(status: str, models: list[dict]) -> dict:
     if entry is None:
         return {"model": "", "params": {}}
     rest = text[len(str(entry["name"]).strip()):].strip()
+    # Grok's footer is "Grok 4.7 (xhigh)". The word in parentheses is the effort's own id. "high" is also
+    # inside "xhigh", so a substring match would call extra-high just high. Context and fast are not written there.
+    paren = re.fullmatch(r"\((low|medium|high|xhigh)\)", rest, re.I)
+    if paren:
+        token = paren.group(1).lower()
+        params = {}
+        for param in entry.get("params") or []:
+            if param.get("id") not in EFFORT_IDS:
+                continue
+            hit = next((v for v in param.get("values") or [] if str(v.get("value", "")).lower() == token), None)
+            if hit:
+                params[param["id"]] = hit["value"]
+        return {"model": entry["id"], "params": params}
     params = {}
     for param in entry.get("params") or []:
         if param.get("kind") == "bool":
@@ -135,7 +150,7 @@ def described(entry: dict | None, params: dict) -> str:
     effort = context = fast = ""
     for param in (entry or {}).get("params") or []:
         value = params.get(param.get("id", ""))
-        if param.get("id") in ("reasoning_effort", "reasoning", "effort"):
+        if param.get("id") in EFFORT_IDS:
             effort = next((v["name"] for v in param.get("values") or [] if v.get("value") == value), "")
         elif param.get("id") == "context" and value:
             context = str(value).upper()
@@ -276,10 +291,19 @@ def plan(lines: list[str], entry: dict, wanted: dict) -> tuple[list[str], str]:
     return keys, ""
 
 
+# Grok Build draws this on the prompt's bottom edge: "╰── Grok 4.7 (high) · always-approve ─╯".
+# The word after the dot is the approval mode, not part of the model.
+GROK_FOOTER = re.compile(
+    r"╰[─\s]*(?P<shown>.+?)\s·\s(?P<mode>always-approve|auto-review|accept-edits|dont-ask|plan|ask|auto)\b")
+
+
 def status_of(lines: list[str]) -> str:
-    """The model the Cursor CLI's status line shows, effort and context included. Run Everything and MAX are the
-    usual marks; a line with a percent is the same bar on another approval mode."""
+    """The model the Cursor CLI's status line shows, effort and context included. Grok Build puts it on the
+    prompt's bottom edge. The older bar is marked Run Everything, MAX, or a percent."""
     for line in reversed(lines):
+        footer = GROK_FOOTER.search(line.strip())
+        if footer:
+            return footer.group("shown").strip()
         if "Run Everything" in line or " · MAX" in line or re.search(r"\d+(?:\.\d+)?%", line):
             return re.split(r"\s{2,}| · ", line.strip())[0]
     return ""
@@ -395,8 +419,17 @@ def apply(address: str, entry: dict, wanted: dict) -> str:
     status = ""
     while time.monotonic() < deadline:
         status = status_of(_lines(address))
-        if reading(status, [entry])["params"] == {p["id"]: wanted[p["id"]] for p in entry.get("params") or []
-                                                   if p["id"] in wanted} and reading(status, [entry])["model"] == entry["id"]:
+        got = reading(status, [entry])
+        # The footer names the model and the effort only. A fuller status line still has to match every param.
+        if got["model"] != entry["id"]:
+            time.sleep(0.4)
+            continue
+        if re.search(r"\((?:low|medium|high|xhigh)\)", status, re.I):
+            effort = next((got["params"][i] for i in EFFORT_IDS if i in got["params"]), "")
+            wanted_effort = next((wanted[i] for i in EFFORT_IDS if i in wanted), "")
+            if effort and effort == wanted_effort:
+                return ""
+        elif got["params"] == {p["id"]: wanted[p["id"]] for p in entry.get("params") or [] if p["id"] in wanted}:
             return ""
         time.sleep(0.4)
     return "Switched, but I couldn't read what Cursor is on now." if not status else f"Switched, but Cursor shows {status}."

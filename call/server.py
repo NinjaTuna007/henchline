@@ -2156,7 +2156,7 @@ async def crew_models(request: web.Request) -> web.Response:
             if not current.get("model") and target.tab and target.tab.owner == tmux.OWNER:
                 pane = await loop.run_in_executor(
                     None, lambda: tmux.out("capture-pane", "-p", "-t", target.tab.address).splitlines())
-                current = cursor_cli.reading(cursor_model(pane), shown)
+                current = cursor_cli.reading(cursor_cli.status_of(pane), shown)
             return web.json_response({"agent": agent, "switch": switchable, "now": now, "menu": shown,
                                       "current": current})
     return web.json_response({"agent": agent, "switch": switchable, "now": now,
@@ -2501,12 +2501,6 @@ def claude_model_id(target: Speaker) -> str:
     return ""
 
 
-def cursor_model(lines: list[str]) -> str:
-    """The model the Cursor CLI's status line shows ("Claude Opus 5.5 300K Medium   …   Run Everything")."""
-    status = next((line.strip() for line in reversed(lines) if "Run Everything" in line or " · MAX" in line), "")
-    return re.split(r"\s{2,}| · ", status)[0] if status else ""
-
-
 def model_in_use(target: Speaker) -> str:
     """The model an agent is using now, when it can be seen: Claude's from its session log (any terminal), the
     Cursor CLI's and Codex's from their status line (tmux panes only: a Konsole tab's screen can't be read)."""
@@ -2549,7 +2543,7 @@ def model_in_use(target: Speaker) -> str:
         return ""
     lines = tmux.out("capture-pane", "-p", "-t", target.tab.address).splitlines()
     if target.agent == "cursor":
-        return cursor_model(lines)
+        return cursor_cli.status_of(lines)
     if target.agent == "codex":  # "gpt-5.6-sol xhigh · ~/project"
         found = [m.group(1) for line in lines if (m := re.match(r"\s*(\S+(?: \S+)?) · [~/]", line))]
         return found[-1] if found else ""
@@ -2697,8 +2691,8 @@ def switch_model(target: Speaker, model: dict) -> str:
             if any(line.strip().startswith("Filter:") for line in lines[-30:]):  # no match: its list is open
                 tmux.tmux("send-keys", "-t", target.tab.address, "Escape")
                 return f"Cursor has no model called {name}: left as it was."
-            # Its status line shows the model in use ("Claude Opus 5.5 300K Medium   …   Run Everything")
-            now = cursor_model(lines)
+            # The status line, or Grok Build's prompt footer, shows the model now in use
+            now = cursor_cli.status_of(lines)
             if now and re.match(re.escape(name) + r"(\s|$)", now, re.I):
                 return ""
         return f"Switched, but Cursor picked {now} (its best match for {name})." if now else ""

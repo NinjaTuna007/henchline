@@ -17,7 +17,7 @@ from voice import chains
 from voice.desktop import Tab
 from voice.state import HANDSFREE_LOG, SPEAKERS, Speaker, log, recent_speakers
 
-AGENTS = ("claude", "cursor", "codex")
+AGENTS = ("claude", "cursor", "codex", "grok")
 ASK_MARK = "[henchline · deploy]"
 ASK_PREFIX = '[henchline · deploy] You were started by another agent. Report back with `handsfree report "…"`.\n\n'
 
@@ -105,6 +105,9 @@ def _trusted(agent: str, server) -> list[Path]:
     chat offers) stands for Claude and Cursor."""
     if agent == "codex":
         return _codex_trusted()
+    if agent == "grok":
+        from voice.grok_acp import trusted_folders
+        return trusted_folders()
     return [Path(p) for p in server.trusted_folders(limit=None)]
 
 
@@ -132,7 +135,7 @@ def deploy(args: list[str], caller) -> int:
     """Start a child in a new tmux pane and type the ask. The caller is the boss."""
     agent, folder, ask, name = _deploy_args(args)
     if agent not in AGENTS or not folder or not ask:
-        print('usage: handsfree deploy --agent claude|cursor|codex --folder PATH [--name LABEL] --ask "words"')
+        print('usage: handsfree deploy --agent claude|cursor|codex|grok --folder PATH [--name LABEL] --ask "words"')
         return 1
     if refused := _name_refused(name):
         print(refused)
@@ -222,13 +225,19 @@ def _launch(chain: str, slot: str, boss: Speaker, depth: int, agent: str, folder
     boss_codex = permissions.codex_turn(boss_chat) if boss.agent == "codex" else None
     flags = permissions.child_flags(agent, boss_level, boss_codex)
     if flags is None:
-        print(f"not started: Cursor's settings run every command without asking, and this agent asks first, so a "
-              f"{agent} helper would get more than you have. Deploy claude or codex instead.")
+        if agent == "grok":
+            print("not started: a grok helper runs commands without asking, and this agent asks first, so it "
+                  "would have more than you have.")
+        else:
+            print(f"not started: Cursor's settings run every command without asking, and this agent asks first, so a "
+                  f"{agent} helper would get more than you have. Deploy claude or codex instead.")
         return 1
     if not _reports_reach(boss):  # still started: the helper's work stands, only its reports may be refused
         print(UNREACHABLE)
     elif _old_bridge(boss):
         print(OLD_BRIDGE)
+    if agent == "grok":
+        return _launch_grok(chain, slot, boss, depth, match, ask, name, boss_level)
     tab = tmux.start(agent, match, flags=flags)
     if not tab:
         print(f"{agent} didn't start")
@@ -249,6 +258,46 @@ def _launch(chain: str, slot: str, boss: Speaker, depth: int, agent: str, folder
         tmux.end(tab)
         print(f"{agent} started in {match.name} (tmux {tab.address}), but the ask was not typed")
         return 1
+    return _finish_launch(chain, slot, boss, depth, agent, match, ask, name, tab, boss_level)
+
+
+def _launch_grok(chain: str, slot: str, boss: Speaker, depth: int, match: Path, ask: str,
+                 name: str, boss_level: int) -> int:
+    """Start the Grok ACP driver and send the ask as a prompt. The screen is only the transcript."""
+    import time
+    from voice.desktop import tmux
+    from voice.grok_acp import ROOT, command, remember_pane
+    token = f"{os.getpid()}-{time.monotonic_ns()}"
+    ROOT.mkdir(parents=True, exist_ok=True)
+    ask_file = ROOT / f"{token}.ask"
+    sock = ROOT / f"{token}.sock"
+    ask_file.write_text(ASK_PREFIX + ask)
+    tab = tmux.start_program(match, f"grok:{match.name}", command(match, ask_file, sock))
+    if not tab:
+        ask_file.unlink(missing_ok=True)
+        print("grok didn't start")
+        return 1
+    until = time.monotonic() + 45
+    while time.monotonic() < until and not sock.exists():
+        if tmux.pane_there(tab) is False:
+            break
+        time.sleep(0.2)
+    if not sock.exists():
+        shown = tmux.out("capture-pane", "-p", "-t", tab.address).strip().splitlines()
+        tmux.end(tab)
+        ask_file.unlink(missing_ok=True)
+        why = shown[-1] if shown else "the ACP session never opened"
+        print(f"grok started in {match.name} (tmux {tab.address}), but {why}")
+        return 1
+    remember_pane(tab.address, sock)
+    return _finish_launch(chain, slot, boss, depth, "grok", match, ask, name, tab, boss_level)
+
+
+def _finish_launch(chain: str, slot: str, boss: Speaker, depth: int, agent: str, match: Path, ask: str,
+                   name: str, tab: Tab, boss_level: int) -> int:
+    from voice import permissions
+    from voice.desktop import tmux
+    server = _server()
     pid = tmux.pane_pid(tab)
     server.spawned(lambda alive: [*alive[-49:], {"pane": tab.address, "pid": pid}])
     # Folder name only: the notice goes to the phone, and the chain file keeps the pane, not the path

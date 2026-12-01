@@ -75,7 +75,7 @@ def models(agent: str) -> list[dict]:
             return []
         return [{"id": m["slug"], "name": m.get("display_name", m["slug"])} for m in listed
                 if isinstance(m, dict) and m.get("slug") and m.get("visibility") == "list"]
-    if agent == "cursor":  # `cursor-agent models`: "slug - Name" lines; asked at most every ten minutes
+    if agent == "cursor":  # `cursor-agent models`, asked at most every ten minutes
         at, found = _cursor_models
         if time.monotonic() - at > 600 or not found:
             try:
@@ -83,12 +83,24 @@ def models(agent: str) -> list[dict]:
                                          capture_output=True, text=True, timeout=20).stdout
             except (OSError, subprocess.TimeoutExpired):
                 listing = ""
-            lines = (line.partition(" - ") for line in listing.splitlines())
-            found = [{"id": slug.strip(), "name": " ".join(name.split())}
-                     for slug, _, name in lines if name and " " not in slug.strip()]
+            found = parse_cursor_models(listing)
             _cursor_models = (time.monotonic(), found)
         return found
     return []
+
+
+def parse_cursor_models(listing: str) -> list[dict]:
+    """Rows from `cursor-agent models`, `slug - Name`. The name drops a trailing `(current, default)` and the
+    zero-width spaces the Fast rows carry."""
+    found = []
+    for raw in listing.splitlines():
+        slug, _, name = raw.partition(" - ")
+        slug, name = slug.strip(), name.replace("\u200b", "")
+        name = re.sub(r"\s*\(current,\s*default\)\s*$", "", name, flags=re.I)
+        name = " ".join(name.split())
+        if slug and name and " " not in slug:
+            found.append({"id": slug, "name": name})
+    return found
 
 
 # Claude's models by their exact names (not only the family alias), each with whether it has the 1M context
@@ -199,6 +211,11 @@ def _window(folder: Path, name: str, argv: list[str]) -> Tab:
     return Tab(OWNER, pane) if pane.startswith("%") else Tab()
 
 
+def start_program(folder: Path, name: str, argv: list[str]) -> Tab:
+    """A tmux window running `argv` as given. Used for the Grok ACP driver, which is not a single CLI plus flags."""
+    return _window(folder, name, argv)
+
+
 def start(agent: str, folder: Path, model: str = "", params: dict | None = None,
           flags: list[str] | None = None) -> Tab:
     """A new agent in its own tmux window in that folder; its tab, or an empty one when it couldn't start.
@@ -222,20 +239,70 @@ def resume(agent: str, folder: Path, chat: str) -> Tab:
     return _window(folder, f"{agent}:{chat[:8]}", argv) if argv else Tab()
 
 
-RULES = set("─━▄▀")  # Claude draws its box with lines, the Cursor CLI with half blocks (▄ above, ▀ below)
+RULES = set("─━▄▀")  # Claude draws its box with lines, the old Cursor CLI with half blocks (▄ above, ▀ below)
 PROMPTS = ("❯", "→")  # the prompt mark at the box's first line: Claude's, the Cursor CLI's
+# Grok Build's prompt is a rounded box. The bottom edge carries the model ("Grok 4.7 (high) · always-approve"),
+# so it is not a plain rule, and a "│" sits in front of ❯.
+GROK_TOP, GROK_BOTTOM = "╭", "╰"
+GROK_SIDE = "│"
+
+
+def _trimmed(lines: list[str]) -> list[str]:
+    while lines and not lines[-1].strip():
+        lines = lines[:-1]
+    return lines
+
+
+def _flat_rule(line: str) -> bool:
+    body = line.strip()
+    return len(body) >= 20 and set(body) <= RULES
+
+
+def _grok_top(line: str) -> bool:
+    body = line.strip()
+    return len(body) >= 20 and body.startswith(GROK_TOP) and set(body) <= set("╭╮─")
+
+
+def _grok_bottom(line: str) -> bool:
+    """Grok Build's bottom edge, model text and all. The right corner is part of the edge."""
+    body = line.strip()
+    return len(body) >= 20 and body.startswith(GROK_BOTTOM) and body.endswith("╯")
+
+
+def _bottom_edge(lines: list[str]) -> int | None:
+    """The prompt box's bottom edge, when it sits at the bottom of the pane (a box drawn up in the transcript
+    is not the prompt). Grok Build's rounded edge first: its bottom is not a plain rule."""
+    grok = [i for i, line in enumerate(lines) if _grok_bottom(line)]
+    if grok and len(lines) - 1 - grok[-1] <= 3 and any(_grok_top(lines[i]) for i in range(grok[-1])):
+        return grok[-1]
+    rules = [i for i, line in enumerate(lines) if _flat_rule(line)]
+    if len(rules) >= 2 and len(lines) - 1 - rules[-1] <= 3:
+        return rules[-1]
+    return None
+
+
+def _box_line(line: str) -> str:
+    """One line of the prompt box, without Grok Build's side border."""
+    text = line.strip()
+    if text.startswith(GROK_SIDE):
+        text = text[1:].strip()
+    return text
 
 
 def _composer(lines: list[str]) -> list[str] | None:
-    """Claude's (or the Cursor CLI's) prompt box: the lines between the last two rules drawn across the pane, the
-    last rule near the bottom (only its footer below). None when the pane doesn't look like that, so the box can't
-    be told apart from the transcript."""
-    while lines and not lines[-1].strip():
-        lines = lines[:-1]
-    rules = [i for i, line in enumerate(lines) if len(line.strip()) >= 20 and set(line.strip()) <= RULES]
-    if len(rules) < 2 or len(lines) - 1 - rules[-1] > 3:
+    """The prompt box: the lines inside its edges, the bottom edge near the bottom of the pane (only a footer
+    below). None when the pane doesn't look like that, so the box can't be told apart from the transcript."""
+    lines = _trimmed(lines)
+    end = _bottom_edge(lines)
+    if end is None:
         return None
-    return lines[rules[-2] + 1:rules[-1]]
+    if _grok_bottom(lines[end]):
+        top = max(i for i in range(end) if _grok_top(lines[i]))
+        return lines[top + 1:end]
+    rules = [i for i, line in enumerate(lines) if _flat_rule(line) and i <= end]
+    if len(rules) < 2:
+        return None
+    return lines[rules[-2] + 1:end]
 
 
 DIALOG = re.compile(r"❯\s*\d+\.|do you want", re.I)  # a numbered choice: Enter would pick an answer
@@ -244,21 +311,20 @@ DIALOG = re.compile(r"❯\s*\d+\.|do you want", re.I)  # a numbered choice: Ente
 def _dialog(lines: list[str]) -> bool:
     """A question waiting for an answer below the transcript: after the last rule, or anywhere on a screen that
     isn't the usual box (a dialog replaces it). The transcript above, the user's own echoed words, doesn't count."""
-    while lines and not lines[-1].strip():
-        lines = lines[:-1]
-    if _composer(lines) is not None:
-        rules = [i for i, line in enumerate(lines) if len(line.strip()) >= 20 and set(line.strip()) <= RULES]
-        lines = lines[rules[-1] + 1:]  # the footer: Claude's own questions are drawn there, not in the transcript
+    lines = _trimmed(lines)
+    end = _bottom_edge(lines)
+    if end is not None:  # the footer: a question is drawn there, not in the transcript above the box
+        lines = lines[end + 1:]
     return any(DIALOG.search(line) for line in lines)
 
 
 def _pending(box: list[str], marker: str) -> bool:
     """The words are still in the box: its first line is the prompt mark and the marker, or a paste placeholder."""
-    first = next((line.strip() for line in box if line.strip()), "")
+    first = next((_box_line(line) for line in box if _box_line(line)), "")
     mark = next((m for m in PROMPTS if first.startswith(m)), "")
     if mark and first.removeprefix(mark).lstrip().startswith(marker):
         return True
-    return any("[Pasted text" in line for line in box)
+    return any("[Pasted text" in _box_line(line) for line in box)
 
 
 def composer_ready(tab: Tab, wait: float = 15.0) -> bool:
@@ -266,7 +332,7 @@ def composer_ready(tab: Tab, wait: float = 15.0) -> bool:
     until = time.monotonic() + wait
     while time.monotonic() < until:
         box = _composer(out("capture-pane", "-p", "-t", tab.address).splitlines())
-        if box is not None and any(line.lstrip().startswith((*PROMPTS, ">", "›")) for line in box):
+        if box is not None and any(_box_line(line).startswith((*PROMPTS, ">", "›")) for line in box):
             return True
         time.sleep(0.3)
     return False
