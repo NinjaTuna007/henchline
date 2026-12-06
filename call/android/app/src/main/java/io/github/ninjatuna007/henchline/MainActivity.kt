@@ -3993,7 +3993,7 @@ class MainActivity : Activity() {
             a.optString("boss").takeIf { it.isNotEmpty() }?.let { a.getString("session") to it } } }.toMap()
         takeEnded(answer)
         takeOthers(answer)
-        takeLasts(found)  // after others: gone chats carry last too
+        takeLasts(found)
         flows = (0 until found.length()).mapNotNull { i -> found.getJSONObject(i).let { a ->
             a.optJSONObject("workflow")?.let { a.getString("session") to it } } }.toMap()
         prefs().edit().putString("crew", found.toString()).apply()
@@ -4003,18 +4003,17 @@ class MainActivity : Activity() {
     private var teams: Map<String, String> = emptyMap()  // a chat's crew role, by session: its hard hat ("manager", "crew")
     private var bosses: Map<String, String> = emptyMap()  // a crew chat's manager, by session: nested under that row
     private var ended: Set<String> = emptySet()  // helpers whose work is over (the laptop says): off the list, still searchable
-    private var lasts: Map<String, JSONObject> = emptyMap()  // laptop's last hands-free/talkback line per chat (list row)
+    private var lasts: Map<String, JSONObject> = emptyMap()  // the laptop's last hands-free/talkback line per running chat (list row)
 
-    /** Crew (and others) `last` lines for the chat-list row when the phone has nothing newer stored. */
+    /** The running chats' `last` lines, for the chat-list row when the phone has nothing newer stored. */
     private fun takeLasts(agents: JSONArray) {
-        val fromAgents = (0 until agents.length()).mapNotNull { i ->
+        lasts = (0 until agents.length()).mapNotNull { i ->
             agents.getJSONObject(i).let { a -> a.optJSONObject("last")?.let { a.getString("session") to it } }
         }.toMap()
-        val fromOthers = others.mapNotNull { (session, info) -> info.optJSONObject("last")?.let { session to it } }.toMap()
-        lasts = fromOthers + fromAgents
     }
 
-    /** Local chat history wins when newer; otherwise the laptop's last line (PTT / talkback / hands-free). */
+    /** Local chat history wins when newer; otherwise the laptop's last line (PTT / talkback / hands-free): a running
+     *  chat's from `lasts`, a chat that is not running from its own entry in `others`. */
     private fun fresherLast(session: String): JSONObject? {
         val local = Chats.last(this, session)
         val remote = lasts[session] ?: others[session]?.optJSONObject("last")
