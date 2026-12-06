@@ -209,6 +209,13 @@ class TabChat(unittest.TestCase):
         (self.root / "panes" / "%8").write_text(str(self.root / "one.sock"))  # as written before the pid was kept
         self.assertTrue(grok_acp.is_driver_pane("%8"))
 
+    def test_a_driver_whose_pid_tmux_could_not_say_is_still_a_driver(self):
+        sock = self.root / "one.sock"
+        sock.touch()
+        grok_acp.record_pane_socket("%9", sock, 0)
+        self.assertTrue(grok_acp.is_driver_pane("%9"))
+        self.assertEqual(grok_acp.pane_socket("%9"), sock)
+
     def test_the_cursor_cli_is_one_and_the_editor_and_other_agents_are_not(self):
         self.assertTrue(Speaker("cursor-1", "cursor", "project", Tab("tmux", "%4")).in_cli_screen)
         self.assertFalse(Speaker("cursor-1", "cursor", "project").in_cli_screen)  # an editor chat: no tab

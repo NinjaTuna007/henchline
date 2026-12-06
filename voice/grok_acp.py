@@ -69,7 +69,7 @@ def is_driver_pane(pane: str) -> bool:
         lines = (STATE_DIR / "panes" / pane).read_text().splitlines()
     except OSError:
         return False
-    if len(lines) < 2:  # written before the pid was kept: believed, as it was then
+    if len(lines) < 2:  # no pid: tmux couldn't say it at launch, or written before it was kept. Believed
         return bool(lines)
     try:
         command = Path(f"/proc/{int(lines[1])}/cmdline").read_bytes()
@@ -79,10 +79,11 @@ def is_driver_pane(pane: str) -> bool:
 
 
 def record_pane_socket(pane: str, sock: Path, driver_pid: int) -> None:
-    """Note that pane's driver: its socket on the first line, its pid on the second."""
+    """Note that pane's driver: its socket on the first line, its pid on the second. driver_pid 0: not known
+    (tmux couldn't be asked), and no pid line is written; is_driver_pane then goes by the record alone."""
     dest = STATE_DIR / "panes"
     dest.mkdir(parents=True, exist_ok=True)
-    (dest / pane).write_text(f"{sock}\n{driver_pid}\n")
+    (dest / pane).write_text(f"{sock}\n{driver_pid}\n" if driver_pid else f"{sock}\n")
 
 
 def forget_pane(pane: str) -> None:
