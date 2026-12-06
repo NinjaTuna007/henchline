@@ -14,7 +14,7 @@ from pathlib import Path
 from voice.agents import AGENT_VOICES, DEFAULT_VOICE
 from voice.state import STATE, VOICE_CHOICE, read_json, write_json
 
-AGENTS = ("claude", "cursor", "codex")
+AGENTS = ("claude", "cursor", "codex", "grok")
 # A short list the phone can offer. The first is the voice the user likes (Claude's).
 CHOICES = (
     ("af_heart", "Heart"),

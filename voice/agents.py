@@ -26,9 +26,9 @@ AGENT_PROCESSES = [
     (re.compile(r"(^|/)opencode$"), "opencode"),
 ]
 # Each agent's talkback voice (Kokoro), so the user knows who speaks; any other agent gets the default
-AGENT_VOICES = {"claude": "af_heart", "cursor": "af_bella", "codex": "bf_alice"}
+AGENT_VOICES = {"claude": "af_heart", "cursor": "af_bella", "codex": "bf_alice", "grok": "af_sky"}
 DEFAULT_VOICE = "af_sky"
-SPOKEN_TO = ("claude", "cursor", "codex")  # agents hands-free can switch to by name
+SPOKEN_TO = ("claude", "cursor", "codex", "grok")  # agents hands-free can switch to by name
 CURSOR_EDITOR = re.compile(r"(^|/)cursor$")  # the editor itself, not its CLI agent
 CLAUDE_DAEMON = b"bg-pty-host"  # Claude Code's background-session host
 
@@ -40,13 +40,13 @@ class Process:
 
     @property
     def agent(self) -> str:
-        # `grok` execs `agent-host`. The interactive chat is `agent-host` alone: Henchline already knows those
-        # chats as Cursor. The ACP helper starts `grok agent stdio`, which is `agent-host` then `agent`: that
-        # second word is also the Cursor CLI's name, and must not make the helper a Cursor chat.
+        # `grok` execs `agent-host`. The interactive chat is `agent-host` alone: that is Grok, in a tab. The ACP
+        # helper's driver (grok_acp, matched below) starts `grok agent stdio`, which is `agent-host` then `agent`:
+        # the driver is the agent there, not this child, and its second word is also the Cursor CLI's name.
         if self.words and Path(self.words[0]).name == "grok":
             return ""
         if self.words and Path(self.words[0]).name == "agent-host":
-            return "" if len(self.words) > 1 and self.words[1] == "agent" else "cursor"
+            return "" if len(self.words) > 1 and self.words[1] == "agent" else "grok"
         for word in self.words:
             for pattern, name in AGENT_PROCESSES:
                 if pattern.search(word):
@@ -196,10 +196,21 @@ def identity(agent: str = "", session: str = "") -> tuple[str, str]:
         # 2026-11-16: several chats in one window, each talked to apart)
         session = ((os.environ.get("CLAUDE_CODE_SESSION_ID") if agent == "claude" else None)
                    or (os.environ.get("CURSOR_CONVERSATION_ID") if agent == "cursor" else None)
+                   or (_grok_tab_chat() if agent == "grok" else None)
                    or (os.environ.get("CURSOR_TRACE_ID") if agent == "cursor" else None)
                    or (editor_workspace() if agent == "cursor" and in_cursor_sandbox() else None)
                    or str(agent_folder()))
     return agent, _key(agent, session)
+
+
+def _grok_tab_chat() -> str | None:
+    """The session id Grok gives its tools (under Cursor's name for it), when the Grok this command runs under is a
+    chat in a tab. An ACP helper's tools carry one too, but the helper stays on its folder's key: its driver is the
+    agent process, and that holds no lease vouched() could check the id against."""
+    mine = nearest_agent()
+    if mine is None or Path(mine.words[0]).name != "agent-host":
+        return None
+    return os.environ.get("CURSOR_CONVERSATION_ID")
 
 
 def run_by_agent() -> bool:

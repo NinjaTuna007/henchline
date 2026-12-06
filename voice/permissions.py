@@ -139,6 +139,8 @@ def level(agent: str, chat: str, in_editor: bool = False) -> int:
         return CLAUDE_LEVEL.get(claude_mode(chat), 0)
     if agent == "cursor" and not in_editor:
         return 2 if cursor_forced(chat) or cursor_runs_everything() else 0
+    # Grok: 0. Its mode is the session's own (Shift+Tab, /always-approve) and is kept in no record here; its
+    # config only says how a session starts.
     if agent == "codex":
         turn = codex_turn(chat)
         found = CODEX_LEVEL.get(turn.get("approval_policy", ""), 0)
@@ -168,7 +170,7 @@ def resume_flags(agent: str, chat: str) -> list[str]:
     """The flags a resumed chat starts with: the mode it last had, capped at running commands without asking
     (a chat reopened by a message nobody is watching never comes back bypassing every check). Claude: ask mode
     when the record can't be read. Cursor: --force only when its record says so; its settings may still run
-    everything, which resume_refusal checks first. Codex: its last turn's approval policy, sandbox and reviewer,
+    everything, which resume_refusal checks first. Grok: always ask mode. Codex: its last turn's approval policy, sandbox and reviewer,
     which override its settings file; asking (CODEX_ASKING[0]) when any of them can't be read."""
     if agent == "claude":
         mode = claude_mode(chat) or "default"
@@ -177,6 +179,10 @@ def resume_flags(agent: str, chat: str) -> list[str]:
         return ["--permission-mode", mode]
     if agent == "cursor":
         return ["--force"] if cursor_forced(chat) else []
+    if agent == "grok":
+        # Grok keeps no record here of the mode a session last had, so it comes back asking. The flag wins over
+        # [ui] permission_mode in its config for that process (its guide: "CLI overrides config").
+        return ["--permission-mode", "default"]
     if agent == "codex":
         turn = codex_turn(chat)
         if len(turn) < 3:

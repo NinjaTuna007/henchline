@@ -52,6 +52,10 @@ BUILT_IN = {
         ("rename", "Name this chat (add the name after it)"),
         ("plan", "Plan mode: look and propose, don't edit"),
     ],
+    "grok": [  # a Grok chat in a tab; its own guide lists both
+        ("rename", "Name this session (add the name after it)"),
+        ("plan", "Plan mode: look and propose, don't edit"),
+    ],
 }
 
 

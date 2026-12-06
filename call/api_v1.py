@@ -414,7 +414,7 @@ def with_ledger(api: Api, chats: list[dict[str, Any]], now: float | None = None)
         if session in seen or session.startswith("handsfree-") or row["created_at"] < cutoff:
             continue
         agent = session.split("-", 1)[0]
-        name = ("Reminders" if agent == "reminders" else agent.capitalize() if agent in ("claude", "cursor", "codex")
+        name = ("Reminders" if agent == "reminders" else agent.capitalize() if agent in ("claude", "cursor", "codex", "grok")
                 else session[:32])  # never nameless
         out.append({"session_id": session, "name": name, "current": False, "running": False, "agent": agent,
                     **last_of(row)})

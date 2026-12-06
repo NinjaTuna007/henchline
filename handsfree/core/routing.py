@@ -708,7 +708,7 @@ def clear_interrupt() -> None:
 
 def cuts_in(speaker: Speaker | None) -> bool:
     """A spoken turn on a call cuts into the agent's work. Chosen on the phone when the file says so; otherwise
-    Cursor does (it parks words until it finishes) and Claude and Codex wait."""
+    Cursor and a Grok chat in a tab do (they park words until they finish) and Claude and Codex wait."""
     try:
         choice = CALL_CUT_IN.read_text().strip()
     except OSError:
@@ -718,7 +718,7 @@ def cuts_in(speaker: Speaker | None) -> bool:
     if choice == "0":
         return False
     who = speaker or last_speaker()
-    return bool(who and who.agent == "cursor")
+    return bool(who and (who.agent == "cursor" or who.in_cli_screen))
 
 
 def is_command(text: str, speaker: Speaker | None) -> bool:
@@ -1128,12 +1128,12 @@ def deliver_words(text: str, heard: Heard, to: Speaker | None = None, urgent: bo
         return Delivery.done("Your earlier words go in first; these follow them.")
     # Not twice within 2 s: a second Escape opens the agent's history picker (Claude) or edits the last message
     # (Codex), and the words would land there. Cursor is steered after the words are typed, not stopped.
-    if urgent and not (speaker.agent == "cursor" and not speaker.in_editor) and time.time() - _interrupted.get(tab.address, 0.0) > 2 and desktop().terminals.interrupt(tab):
+    if urgent and not speaker.in_cli_screen and time.time() - _interrupted.get(tab.address, 0.0) > 2 and desktop().terminals.interrupt(tab):
         _interrupted[tab.address] = time.time()
         log(HANDSFREE_LOG, f"send now: interrupted {speaker.agent} {tab.address} first")
         time.sleep(0.5)  # its prompt back before the words
-    again = urgent and speaker.agent == "cursor" and not speaker.in_editor  # Cut in: Enter again. Let it wait: one Enter, so it queues
-    if speaker.agent == "cursor" and not speaker.in_editor:
+    again = urgent and speaker.in_cli_screen  # Cut in: Enter again. Let it wait: one Enter, so it queues
+    if speaker.in_cli_screen:
         from voice import cursor_cli
         from voice.desktop import tmux
         if tab.owner == tmux.OWNER:  # its screen is read only there
@@ -1156,8 +1156,9 @@ def deliver_words(text: str, heard: Heard, to: Speaker | None = None, urgent: bo
     # A child's successful type and its correction journal line share the close lock. Ending either sees and
     # reports these words, or closes first and makes type_line fail: there is no accepted-but-unreported gap.
     with chains.delivery_guard(speaker.session, tab.address, speaker.pid) as remember:
-        # Grok's pane is an ACP transcript. The words are one prompt, not keystrokes.
-        if speaker.agent == "grok":
+        # A Grok helper's pane is an ACP transcript. The words are one prompt, not keystrokes. A Grok chat in a
+        # tab is typed into like any other.
+        if speaker.agent == "grok" and not speaker.in_cli_screen:
             from voice.grok_acp import send_prompt
             why = send_prompt(tab.address, message)
             typed = not why
@@ -1207,7 +1208,7 @@ def cut_in(heard: Heard, to: Speaker | None) -> bool:
     if not in_call():
         if heard not in HANDS_FREE:
             return False
-        return bool(to and to.agent == "cursor" and not to.in_editor)
+        return bool(to and to.in_cli_screen)
     if heard is Heard.WOKE or heard not in ON_THE_CALL:
         return False
     return interrupt_waiting() or cuts_in(to)

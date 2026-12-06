@@ -61,6 +61,12 @@ def pane_socket(pane: str) -> Path | None:
     return sock if sock.exists() else None
 
 
+def is_driver_pane(pane: str) -> bool:
+    """Whether that tmux pane runs a driver (a Grok helper), by the record its launch wrote and its exit removes.
+    A Grok chat someone started in a pane has none."""
+    return (STATE_DIR / "panes" / pane).exists()
+
+
 def record_pane_socket(pane: str, sock: Path) -> None:
     dest = STATE_DIR / "panes"
     dest.mkdir(parents=True, exist_ok=True)
@@ -75,10 +81,9 @@ def send_prompt(pane: str, text: str) -> str:
     """Queue `text` on that pane's driver. "" once it has accepted the text, otherwise why not."""
     if not text:
         return "nothing to send"
-    record = STATE_DIR / "panes" / pane
     sock = pane_socket(pane)
     if sock is None:
-        return ("that grok helper has no session to send it to" if not record.exists()
+        return ("that grok helper has no session to send it to" if not is_driver_pane(pane)
                 else "that grok helper's session is gone")
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:

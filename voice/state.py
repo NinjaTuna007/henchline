@@ -504,6 +504,18 @@ class Speaker:
         """An agent in the Cursor editor: no tab, reached through its window instead."""
         return not self.tab and self.agent == "cursor" and bool(self.where)
 
+    @property
+    def in_cli_screen(self) -> bool:
+        """An agent in a terminal tab that shows the Cursor CLI's screen: the Cursor CLI itself, or a Grok chat
+        started in a tab (the same program). Words are typed there and its model is read off that screen. A Grok
+        helper is not one: its pane is an ACP driver's transcript, and prompts go to the driver's socket."""
+        if not self.tab or self.agent not in ("cursor", "grok"):
+            return False
+        if self.agent == "cursor":
+            return True
+        from voice import grok_acp  # here: it is also a script, run with this package on its path
+        return not grok_acp.is_driver_pane(self.tab.address)
+
     def remember(self) -> None:
         """This agent spoke: replies go to it, and it can be switched to by name. A record of the same agent in the
         same tab (or, in the Cursor editor, the same workspace) under another key goes: hands-free may have found
@@ -523,7 +535,15 @@ class Speaker:
         key goes: found running before it spoke or texted (routing.discover)."""
         for path in SPEAKERS.glob("*.json"):
             other = Speaker.load(path)
-            if not other or other.session == self.session or other.agent != self.agent:
+            if not other or other.session == self.session:
+                continue
+            # A Grok chat in a tab was known as a Cursor one before Grok was an agent of its own: the record of
+            # this very chat under Cursor's key goes too, and the phone's chat follows it
+            if (self.agent, other.agent) == ("grok", "cursor") and other.session == f"cursor-{self.session[5:]}":
+                path.unlink(missing_ok=True)
+                renamed(other.session, self.session)
+                continue
+            if other.agent != self.agent:
                 continue
             in_tab = bool(self.tab) and other.tab == self.tab
             # In the Cursor editor, a window's record found before any of its chats spoke goes; another chat in that

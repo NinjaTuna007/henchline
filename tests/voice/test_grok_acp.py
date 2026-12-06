@@ -4,17 +4,22 @@ import contextlib
 import json
 import os
 import queue
+import shutil
 import socket
 import subprocess
 import tempfile
 import threading
 import unittest
 from pathlib import Path
+from urllib.parse import quote
 from unittest import mock
 
-from voice import grok_acp
+from tests import sandbox  # noqa: F401  (first: a throwaway HOME)
+from voice import grok_acp, resume, state
 from voice.agents import Process
+from voice.desktop import Tab, tmux
 from voice.permissions import child_flags
+from voice.state import Speaker
 
 FAKE = r"""
 import json, sys
@@ -136,7 +141,7 @@ class Protocol(unittest.TestCase):
         self.assertEqual(Process(1, ["python3", "/home/u/henchline/voice/grok_acp.py"]).agent, "grok")
         self.assertEqual(Process(1, ["/home/u/.local/bin/grok", "agent"]).agent, "")
         self.assertEqual(Process(1, ["/home/u/.grok/bin/agent-host", "agent"]).agent, "")
-        self.assertEqual(Process(1, ["/home/u/.grok/bin/agent-host"]).agent, "cursor")
+        self.assertEqual(Process(1, ["/home/u/.grok/bin/agent-host"]).agent, "grok")  # the chat in a tab
         self.assertEqual(Process(1, ["/home/u/.local/bin/cursor-agent", "--force"]).agent, "cursor")
 
     def test_allow_once_is_chosen_ahead_of_allow_always(self):
@@ -173,3 +178,63 @@ class Protocol(unittest.TestCase):
                 grok_acp.record_pane_socket("%9", sock)
                 self.assertEqual(grok_acp.send_prompt("%9", 'say "hi" `now`'), "")
             self.assertEqual(prompts.get(timeout=2), 'say "hi" `now`')
+
+
+class TabChat(unittest.TestCase):
+    """A Grok chat started in a tab is the Cursor CLI's screen; a helper's pane is a driver's transcript."""
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root, True)
+        patcher = mock.patch.object(grok_acp, "STATE_DIR", self.root)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_a_grok_chat_in_a_tab_is_typed_into_and_a_helper_is_not(self):
+        chat = Speaker("grok-1", "grok", "project", Tab("tmux", "%4"))
+        helper = Speaker("grok-2", "grok", "project", Tab("tmux", "%5"))
+        grok_acp.record_pane_socket("%5", self.root / "one.sock")
+        self.assertTrue(chat.in_cli_screen)
+        self.assertFalse(helper.in_cli_screen)
+        grok_acp.forget_pane("%5")  # the driver exited: that pane is anyone's again
+        self.assertTrue(helper.in_cli_screen)
+
+    def test_the_cursor_cli_is_one_and_the_editor_and_other_agents_are_not(self):
+        self.assertTrue(Speaker("cursor-1", "cursor", "project", Tab("tmux", "%4")).in_cli_screen)
+        self.assertFalse(Speaker("cursor-1", "cursor", "project").in_cli_screen)  # an editor chat: no tab
+        self.assertFalse(Speaker("claude-1", "claude", "project", Tab("tmux", "%4")).in_cli_screen)
+        self.assertFalse(Speaker("grok-1", "grok", "project").in_cli_screen)  # not running in any tab
+
+    def test_grok_models_rows_are_ids(self):
+        listing = ("You are logged in.\n\nDefault model: default\n\nAvailable models:\n"
+                   "  * default (default)\n  - grok-4.7\n  - claude-opus-5-5\n")
+        self.assertEqual(tmux.parse_grok_models(listing),
+                         [{"id": "default", "name": "default"}, {"id": "grok-4.7", "name": "grok-4.7"},
+                          {"id": "claude-opus-5-5", "name": "claude-opus-5-5"}])
+        self.assertEqual(tmux.parse_grok_models("grok: not signed in\n"), [])
+
+    def test_a_closed_chat_comes_back_asking_in_the_folder_grok_kept_it_under(self):
+        chat = "0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b"
+        folder = self.root / "work" / "project"
+        folder.mkdir(parents=True)
+        (Path.home() / ".grok/sessions" / quote(str(folder), safe="") / chat).mkdir(parents=True)
+        self.assertEqual(resume.chat_id(f"grok-{chat}"), chat)
+        self.assertEqual(resume.folder_of("grok", chat), folder)
+        self.assertIsNone(resume.folder_of("grok", "0190a1b2-0000-7000-8000-000000000000"))
+        with mock.patch.object(tmux, "start_window", return_value=tmux.Tab()) as window:
+            tmux.resume("grok", folder, chat)
+        self.assertEqual(window.call_args.args[2], ["grok", "--permission-mode", "default", "--resume", chat])
+
+    def test_a_tab_chat_takes_over_the_record_it_had_as_a_cursor_chat(self):
+        chat = "0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b"
+        state.SPEAKERS.mkdir(parents=True, exist_ok=True)
+        old = state.SPEAKERS / f"cursor-{chat}.json"
+        other = state.SPEAKERS / "cursor-0190ffff-c3d4-7e5f-8a9b-0c1d2e3f4a5b.json"
+        Speaker(f"cursor-{chat}", "cursor", "project", Tab("tmux", "%4")).save(old)
+        Speaker(other.stem, "cursor", "project", Tab("tmux", "%6")).save(other)
+        self.addCleanup(other.unlink, True)
+        with mock.patch.object(state, "renamed") as renamed:
+            Speaker(f"grok-{chat}", "grok", "project", Tab("tmux", "%4")).replaces_found()
+        self.assertFalse(old.exists())
+        self.assertTrue(other.exists())  # another Cursor chat is not this one
+        renamed.assert_called_once_with(f"cursor-{chat}", f"grok-{chat}")

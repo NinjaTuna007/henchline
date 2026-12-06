@@ -60,7 +60,7 @@ from routing import Heard  # noqa: E402
 from voice import phoneasr, phonevoice
 from call.auth import SIGNED  # noqa: E402  (a name only: the signed API itself loads with --api-v1)
 from call.host_config import own_name  # noqa: E402  (this computer's name, in notes the phone shows)
-from voice import chains, commands, cursor_cli, files, minions, pickup, plans, reminders, snaps, spool, screenshot, subagents, usage, voices, workflows  # noqa: E402
+from voice import chains, commands, cursor_cli, files, grok_acp, minions, pickup, plans, reminders, snaps, spool, screenshot, subagents, usage, voices, workflows  # noqa: E402
 from voice.agents import AGENT_VOICES, DEFAULT_VOICE  # noqa: E402
 from voice.delivery import Refusal  # noqa: E402
 from voice.state import LAPTOP_AUDIO_PATH  # noqa: E402  (bound of the phone audio's path here, for ear_cut)
@@ -1599,7 +1599,7 @@ ASKS_TRUST = ("claude", "codex")  # the agents whose trust question a new chat m
 
 def trusted_by(agent: str) -> set[Path]:
     """The folders that agent itself trusts: Claude's list (trusted_folders), Codex's own (its config), the Cursor
-    CLI's markers. Anything running here can add to the last two, so they only ever say what the agent will do on
+    CLI's markers, Grok's own list. Anything running here can add to the last three, so they only ever say what the agent will do on
     its own: a trust question is answered for the user only after their own confirm (crew_new)."""
     if agent == "claude":
         found = trusted_folders(None)
@@ -1607,6 +1607,8 @@ def trusted_by(agent: str) -> set[Path]:
         found = minions._codex_trusted()
     elif agent == "cursor":
         found = [folder for _, folder in cursor_trusted()]
+    elif agent == "grok":
+        found = grok_acp.trusted_folders()
     else:
         found = []
     out = set()
@@ -2132,7 +2134,7 @@ async def crew_models(request: web.Request) -> web.Response:
         agent = target.agent
         # Codex's /model only opens a picker; a Cursor editor chat switches through the bridge (Cursor's own
         # "Switch to Model Slug", found 2026-11-16 after its "cycle model" proved out of reach)
-        switchable = ((agent in ("claude", "cursor") and bool(target.tab))
+        switchable = ((agent == "claude" and bool(target.tab)) or target.in_cli_screen
                       or bool(cursor_bridge.chat_of(target.session)))
         now = await loop.run_in_executor(None, model_in_use, target)
     else:
@@ -2157,7 +2159,8 @@ async def crew_models(request: web.Request) -> web.Response:
         models = await loop.run_in_executor(None, cursor_bridge.catalog)
         shown = [m for m in models if m["on"] or m["id"] == current["model"]]
         return web.json_response({"agent": agent, "switch": True, "now": now, "menu": shown, "current": current})
-    if session and agent == "cursor" and not target.in_editor:  # the CLI: the same menu, from its catalog
+    # The Cursor CLI: the same menu, from Cursor's catalog. A Grok chat has its own list (`grok models`), below.
+    if session and agent == "cursor" and target.in_cli_screen:
         slugs = [m["id"] for m in await loop.run_in_executor(None, tmux.models, "cursor")]
         shown = cursor_cli.menu(await loop.run_in_executor(None, cursor_bridge.catalog), slugs)
         if shown:
@@ -2390,7 +2393,7 @@ def enter_claude_plan(target: Speaker) -> tuple[str, str]:
 def cursor_meta(target: Speaker) -> dict:
     """A Cursor CLI chat's own settings from its store, read only: mode (plan, debug, search, default),
     isRunEverything, approvalMode, …; {} when it can't be read."""
-    chat = cursor_bridge.chat_of(target.session) if target.agent == "cursor" and not target.in_editor else ""
+    chat = cursor_bridge.chat_of(target.session) if target.agent == "cursor" and target.in_cli_screen else ""
     stores = list((Path.home() / ".cursor/chats").glob(f"*/{chat}/store.db")) if chat else []
     if len(stores) != 1:
         return {}
@@ -2444,7 +2447,8 @@ async def crew_plan(request: web.Request) -> web.Response:
     loop = asyncio.get_running_loop()
     known = await loop.run_in_executor(None, plan_mode, target)
     mode = known or "agent"
-    if target.agent == "cursor" and not target.in_editor:  # each press checked in Cursor's own store
+    # Each press checked in Cursor's own store. A Grok chat in a tab has no such store: it gets the note below.
+    if target.agent == "cursor" and target.in_cli_screen:
         want = "default" if mode == "plan" else "plan"
         got = await loop.run_in_executor(None, switch_cursor_mode, target, want)
         if got:
@@ -2483,7 +2487,7 @@ def model_label(target: Speaker) -> str:
         context = settings.get("context", "").upper()
         fast = "fast" if settings.get("fast") == "true" else ""
         return " · ".join(x for x in ((entry or {}).get("name", used), effort, context, fast) if x)
-    if target.agent == "cursor" and not target.in_editor:
+    if target.agent == "cursor" and target.in_cli_screen:
         got = cursor_cli.saved(cursor_bridge.chat_of(target.session))
         entry = next((m for m in cursor_bridge.catalog() if m["id"] == got.get("model")), None)
         return cursor_cli.described(entry, got.get("params") or {})
@@ -2543,7 +2547,7 @@ def model_in_use(target: Speaker) -> str:
         effort = next((v["name"] for p in entry["params"] if p["id"] in ("reasoning_effort", "reasoning")
                        for v in p["values"] if v["value"] == settings.get(p["id"])), "")
         return f"{entry['name']} {effort}".strip()
-    if target.agent == "cursor" and not target.in_editor:
+    if target.agent == "cursor" and target.in_cli_screen:
         got = cursor_cli.saved(cursor_bridge.chat_of(target.session))
         if got.get("model"):
             entry = next((m for m in cursor_bridge.catalog() if m["id"] == got["model"]), None)
@@ -2551,7 +2555,7 @@ def model_in_use(target: Speaker) -> str:
     if not target.tab or target.tab.owner != tmux.OWNER:
         return ""
     lines = tmux.out("capture-pane", "-p", "-t", target.tab.address).splitlines()
-    if target.agent == "cursor":
+    if target.in_cli_screen:  # the Cursor CLI's status line, or Grok's prompt footer
         return cursor_cli.shown_model(lines)
     if target.agent == "codex":  # "gpt-5.6-sol xhigh · ~/project"
         found = [m.group(1) for line in lines if (m := re.match(r"\s*(\S+(?: \S+)?) · [~/]", line))]
@@ -2681,7 +2685,8 @@ def switch_model(target: Speaker, model: dict) -> str:
         os.chmod(aside, settings.stat().st_mode & 0o777)
         aside.replace(settings)
         return ""
-    if target.agent == "cursor":  # its picker, filtered by the model's own name, then Enter on the first match
+    if target.in_cli_screen:  # its picker, filtered by the model's own name, then Enter on the first match
+        who = target.agent.capitalize()  # the Cursor CLI, or a Grok chat in a tab: the same /model
         words = []
         for word in model["name"].split():
             if word.lower() in CURSOR_TRIM:
@@ -2692,19 +2697,20 @@ def switch_model(target: Speaker, model: dict) -> str:
         if not words or not terminals.type_line(target.tab, f"/model {name}"):
             return "Couldn't type into it."
         if target.tab.owner != tmux.OWNER:  # a Konsole tab: its screen can't be read back
-            return f"Switched, to Cursor's best match for {name}."
+            return f"Switched, to {who}'s best match for {name}."
         now = ""
         for _ in range(8):  # its status line can take a moment to show the new model
             time.sleep(0.5)
             lines = tmux.out("capture-pane", "-p", "-t", target.tab.address).splitlines()
             if any(line.strip().startswith("Filter:") for line in lines[-30:]):  # no match: its list is open
                 tmux.tmux("send-keys", "-t", target.tab.address, "Escape")
-                return f"Cursor has no model called {name}: left as it was."
+                return f"{who} has no model called {name}: left as it was."
             # The status line, or Grok Build's prompt footer, shows the model now in use
             now = cursor_cli.shown_model(lines)
-            if now and re.match(re.escape(name) + r"(\s|$)", now, re.I):
+            # Grok lists ids ("grok-4.7") and shows names ("Grok 4.7 (high)"): the id's dashes read as spaces
+            if now and any(re.match(re.escape(said) + r"(\s|$)", now, re.I) for said in (name, name.replace("-", " "))):
                 return ""
-        return f"Switched, but Cursor picked {now} (its best match for {name})." if now else ""
+        return f"Switched, but {who} picked {now} (its best match for {name})." if now else ""
     return "Codex switches models only in its own picker: start a new chat with the model instead."
 
 
@@ -2730,7 +2736,7 @@ async def crew_model(request: web.Request) -> web.Response:
         log(HANDSFREE_LOG, f"{target.spoken()} switched to {wanted} {settings} from the phone")
         return web.json_response({"ok": True, "name": wanted,
                                   "note": "Switched. Cursor also makes it the default for new chats."})
-    if target.agent == "cursor" and not target.in_editor:
+    if target.agent == "cursor" and target.in_cli_screen:
         entry = next((m for m in await loop.run_in_executor(None, cursor_bridge.catalog) if m["id"] == wanted), None)
         if entry is not None:
             picked = {str(p.get("id")): str(p.get("value")) for p in settings if isinstance(p, dict)}

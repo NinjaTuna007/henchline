@@ -25,9 +25,10 @@ SESSION = "henchline"  # where the phone's new chats run: `tmux attach -t henchl
 TYPE_PAUSE = 0.15  # seconds between the text and its Enter, as for Konsole
 # What a new chat starts, per agent, never stopping to ask for a keypress the phone can't give (the user's point,
 # 2026-11-16): Claude in auto mode (a classifier decides; what it refuses is refused, not asked), the Cursor CLI on
-# Run Everything; Codex sends its approvals to its own reviewer (approvals_reviewer = "auto_review" in its config)
+# Run Everything, Grok on always-approve; Codex sends its approvals to its own reviewer (approvals_reviewer =
+# "auto_review" in its config)
 COMMANDS = {"claude": ["claude", "--permission-mode", "auto"], "codex": ["codex"],
-            "cursor": ["cursor-agent", "--force"]}
+            "cursor": ["cursor-agent", "--force"], "grok": ["grok", "--always-approve"]}
 
 
 def tmux(*args: str, own_scope: bool = False, given: str | None = None) -> subprocess.CompletedProcess | None:
@@ -59,13 +60,14 @@ def agent_in(pane_pid: int) -> int:
 
 # Claude Code's aliases for the newest of each model (`claude --model`, `/model`)
 CLAUDE_MODELS = [("opus", "Opus"), ("sonnet", "Sonnet"), ("fable", "Fable"), ("haiku", "Haiku")]
-MODEL_FLAG = {"claude": "--model", "codex": "-m", "cursor": "--model"}
+MODEL_FLAG = {"claude": "--model", "codex": "-m", "cursor": "--model", "grok": "--model"}
 _cursor_models: tuple[float, list[dict]] = (0.0, [])
+_grok_models: tuple[float, list[dict]] = (0.0, [])
 
 
 def models(agent: str) -> list[dict]:
     """The models a new chat (or a switch) can pick for that agent: [{id, name}], as each CLI lists them."""
-    global _cursor_models
+    global _cursor_models, _grok_models
     if agent == "claude":
         return [{"id": i, "name": n} for i, n in CLAUDE_MODELS]
     if agent == "codex":  # Codex's own cache of the account's models; the hidden ones (its reviewer) left out
@@ -86,7 +88,30 @@ def models(agent: str) -> list[dict]:
             found = parse_cursor_models(listing)
             _cursor_models = (time.monotonic(), found)
         return found
+    if agent == "grok":  # `grok models`, asked as seldom as Cursor's
+        at, found = _grok_models
+        if time.monotonic() - at > 600 or not found:
+            try:
+                listing = subprocess.run([shutil.which("grok") or "grok", "models"],
+                                         capture_output=True, text=True, timeout=20).stdout
+            except (OSError, subprocess.TimeoutExpired):
+                listing = ""
+            found = parse_grok_models(listing)
+            _grok_models = (time.monotonic(), found)
+        return found
     return []
+
+
+def parse_grok_models(listing: str) -> list[dict]:
+    """Rows from `grok models`: `  - grok-4.7`, the one in use `  * default (default)`. It prints ids only, so the
+    id is the name too."""
+    found = []
+    for raw in listing.splitlines():
+        mark, _, rest = raw.strip().partition(" ")
+        slug = rest.split()[0] if rest.split() else ""
+        if mark in ("-", "*") and slug:
+            found.append({"id": slug, "name": slug})
+    return found
 
 
 def parse_cursor_models(listing: str) -> list[dict]:
@@ -231,6 +256,7 @@ def resume(agent: str, folder: Path, chat: str) -> Tab:
     flags = resume_flags(agent, chat)
     argv = {"claude": ["claude", *flags, "--resume", chat],
             "cursor": ["cursor-agent", *flags, "--resume", chat],
+            "grok": ["grok", *flags, "--resume", chat],
             "codex": ["codex", "resume", *flags, chat]}.get(agent)
     return start_window(folder, f"{agent}:{chat[:8]}", argv) if argv else Tab()
 

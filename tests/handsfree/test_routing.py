@@ -587,6 +587,40 @@ class Refusals(unittest.TestCase):
         self.assertEqual(boss.pid, me)
 
 
+class GrokDelivery(unittest.TestCase):
+    """One agent, two ways in: a chat in a tab is typed into, a helper gets a prompt on its driver's socket."""
+
+    def deliver(self, helper: bool):
+        speaker = routing.Speaker("grok-_work_project", "grok", "project", Tab("tmux", "%1"), pid=4242, born=7)
+        terms = mock.Mock()
+        terms.agent_running.return_value = True
+        terms.agent_pid.return_value = 4242
+        terms.type_line.return_value = True
+        with mock.patch.object(routing, "place", return_value=""), \
+                mock.patch.object(routing, "in_call", return_value=False), \
+                mock.patch.object(routing, "started", return_value=7), \
+                mock.patch.object(routing, "say"), \
+                mock.patch.object(routing, "desktop", return_value=mock.Mock(terminals=terms)), \
+                mock.patch("voice.grok_acp.is_driver_pane", return_value=helper), \
+                mock.patch("voice.cursor_cli.clear_picker"), \
+                mock.patch("voice.grok_acp.send_prompt", return_value="") as sent:
+            got = routing.deliver_words("carry on", routing.Heard.TEXTED, to=speaker)
+        return got, terms, sent
+
+    def test_a_chat_in_a_tab_is_typed_into(self):
+        got, terms, sent = self.deliver(helper=False)
+        self.assertTrue(got)
+        terms.type_line.assert_called_once()
+        sent.assert_not_called()
+
+    def test_a_helper_gets_a_prompt_on_its_socket(self):
+        got, terms, sent = self.deliver(helper=True)
+        self.assertTrue(got)
+        sent.assert_called_once()
+        self.assertEqual(sent.call_args.args[0], "%1")
+        terms.type_line.assert_not_called()
+
+
 class AskingOnItsScreen(unittest.TestCase):
     """A Claude at a permission prompt gets nothing typed: the words' Enter would answer "1. Yes"."""
 

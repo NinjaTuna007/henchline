@@ -1,6 +1,6 @@
 """A chat is its id, not the terminal it was last seen in.
 
-Claude, the Cursor CLI and Codex can be started again with that id. The folder comes from the agent's own
+Claude, the Cursor CLI, Codex and Grok can be started again with that id. The folder comes from the agent's own
 record of the chat. A running process is recognised by the id in its environment, not by a tab number.
 """
 
@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import re
 from pathlib import Path
+from urllib.parse import unquote
 
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 MARK = {"claude": "CLAUDE_CODE_SESSION_ID", "cursor": "CURSOR_CONVERSATION_ID", "codex": "CODEX_THREAD_ID"}
@@ -16,7 +17,7 @@ MARK = {"claude": "CLAUDE_CODE_SESSION_ID", "cursor": "CURSOR_CONVERSATION_ID", 
 
 def chat_id(session: str) -> str:
     """The uuid in a session key (`cursor-<uuid>`), or "" when the key is a folder placeholder."""
-    for prefix in ("cursor-", "claude-", "codex-"):
+    for prefix in ("cursor-", "claude-", "codex-", "grok-"):
         if session.startswith(prefix) and UUID.fullmatch(session.removeprefix(prefix)):
             return session.removeprefix(prefix)
     return ""
@@ -86,7 +87,8 @@ def _is_chat(agent: str, chat: str, pid: int, environ: bytes, command: bytes) ->
         return resumed(command, chat)
     if environ and carries(agent, chat, environ):
         return True
-    return agent == "cursor" and (holds_store(pid, chat) or resumed(command, chat))
+    # Neither puts the id in its own environment: the Cursor CLI holds its store open, Grok its session lease
+    return agent in ("cursor", "grok") and (holds_store(pid, chat) or resumed(command, chat))
 
 
 def folder_of(agent: str, chat: str) -> Path | None:
@@ -106,6 +108,12 @@ def folder_of(agent: str, chat: str) -> Path | None:
         from voice.desktop.cursor_bridge import folders_by_project, owner_of
         path = folders_by_project().get(owner_of(chat), "")
         return Path(path) if path and Path(path).is_dir() else None
+    if agent == "grok":
+        # Grok keeps each session in ~/.grok/sessions/<its folder, URL-encoded>/<id>/. A folder path too long for a
+        # file name is stored under a slug instead, which does not unquote to a folder: None, as for no record.
+        kept = list((Path.home() / ".grok/sessions").glob(f"*/{chat}"))
+        path = Path(unquote(kept[0].parent.name)) if len(kept) == 1 else None
+        return path if path and path.is_absolute() and path.is_dir() else None
     if agent == "codex":
         rolls = [p for p in (Path.home() / ".codex/sessions").rglob(f"*{chat}.jsonl") if p.name.endswith(f"{chat}.jsonl")]
         if len(rolls) != 1:
@@ -155,8 +163,7 @@ def holds_store(pid: int, chat: str) -> bool:
             target = os.readlink(link)
         except OSError:
             continue
-        # The Cursor CLI keeps store.db open. A Grok Build chat keeps session-leases/<id>.lock instead,
-        # and does not put the id in its environment.
+        # The Cursor CLI keeps store.db open. Grok keeps session-leases/<id>.lock instead.
         if target.endswith(f"/session-leases/{chat}.lock") or (chat in target and target.endswith("store.db")):
             return True
     return False

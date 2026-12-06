@@ -249,6 +249,7 @@ class IncomingActivity : Activity() {
             "claude" -> "Claude"
             "cursor" -> "Cursor"
             "codex" -> "Codex"
+            "grok" -> "Grok"
             "reminders" -> "Reminders"
             else -> "Your crew"
         }

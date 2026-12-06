@@ -1606,7 +1606,7 @@ class VoicesSheet(
     private val preview: (String) -> Unit,
     private val changed: () -> Unit = {},  // Settings' "Agents' voices" value says what the sheet now stands at
 ) : VoicePanel(activity) {
-    private val agents = listOf("claude" to "Claude", "cursor" to "Cursor", "codex" to "Codex")
+    private val agents = listOf("claude" to "Claude", "cursor" to "Cursor", "codex" to "Codex", "grok" to "Grok")
     private var body: LinearLayout? = null
     private var offerDownload = false  // Phone tapped before Jenny is here: her download card shows
     private var previewing = false  // Jenny's preview is loading or playing: its ▶ is cyan
