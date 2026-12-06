@@ -76,7 +76,7 @@ class Resume(unittest.TestCase):
         cursor_store(CURSOR, {"isRunEverything": False, "approvalMode": "allowlist"})
         cursor_settings("unrestricted")
         self.assertIn("didn't reopen", permissions.resume_refusal("cursor", CURSOR))
-        with mock.patch.object(tmux, "_window") as window:
+        with mock.patch.object(tmux, "start_window") as window:
             self.assertFalse(tmux.resume("cursor", Path.home(), CURSOR))
         window.assert_not_called()
         cursor_settings(None)  # unreadable settings: not shown to be lower, so refused too
@@ -97,12 +97,12 @@ class Resume(unittest.TestCase):
 
     def test_tmux_resume_uses_those_flags(self):
         claude_log(CLAUDE, "default")
-        with mock.patch.object(tmux, "_window", return_value=tmux.Tab()) as window:
+        with mock.patch.object(tmux, "start_window", return_value=tmux.Tab()) as window:
             tmux.resume("claude", Path.home(), CLAUDE)
         self.assertEqual(window.call_args.args[2], ["claude", "--permission-mode", "default", "--resume", CLAUDE])
         cursor_settings("allowlist")
         cursor_store(CURSOR, {"isRunEverything": False})
-        with mock.patch.object(tmux, "_window", return_value=tmux.Tab()) as window:
+        with mock.patch.object(tmux, "start_window", return_value=tmux.Tab()) as window:
             tmux.resume("cursor", Path.home(), CURSOR)
         self.assertEqual(window.call_args.args[2], ["cursor-agent", "--resume", CURSOR])
 
@@ -123,7 +123,7 @@ class CodexResume(unittest.TestCase):
                        "sandbox_policy": {"type": "workspace-write", "network_access": False}})
         want = ["-a", "untrusted", "-s", "workspace-write", "-c", 'approvals_reviewer="user"']
         self.assertEqual(permissions.resume_flags("codex", chat), want)
-        with mock.patch.object(tmux, "_window", return_value=tmux.Tab()) as window:
+        with mock.patch.object(tmux, "start_window", return_value=tmux.Tab()) as window:
             tmux.resume("codex", Path.home(), chat)
         self.assertEqual(window.call_args.args[2], ["codex", "resume", *want, chat])
 
@@ -218,7 +218,7 @@ class Children(unittest.TestCase):
         self.assertEqual(permissions.level("codex", "ffffffff-1111-2222-3333-444444444444"), 0)
 
     def test_tmux_start_with_flags_replaces_the_new_chat_ones(self):
-        with mock.patch.object(tmux, "_window", return_value=tmux.Tab()) as window:
+        with mock.patch.object(tmux, "start_window", return_value=tmux.Tab()) as window:
             tmux.start("cursor", Path.home(), flags=[])
             self.assertEqual(window.call_args.args[2], ["cursor-agent"])
             tmux.start("claude", Path.home(), flags=["--permission-mode", "default"])
