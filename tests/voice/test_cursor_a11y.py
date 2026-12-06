@@ -11,6 +11,7 @@ from voice.delivery import Delivery
 from voice.desktop import cursor_a11y, cursor_bridge, cursor_titled, cursor_workspace
 
 CHAT = "12345678-1234-1234-1234-123456789abc"
+CURSOR = 4242  # the process the bus knows Cursor by
 FOCUSED = "focused"
 
 
@@ -23,6 +24,8 @@ class Node:
         self.caret, self.selected, self.on_press = None, False, lambda: None
         self.attributes: dict[str, str] = {}
         self.actions = True  # False: this node can't be pressed
+        self.answers_queries = False  # True: this page answers a query for its nodes in one call
+        self.pid = CURSOR  # (of an application) the process it is
         self.caret_moves = True  # False: the caret stays where the user left it
         self.action_names = ["activate"] if role == "entry" else ["click"]
         for child in self.children:
@@ -35,10 +38,12 @@ class Node:
     def get_parent(self): return self.parent
     def get_attributes(self): return {"class": self.css, **self.attributes}
     def get_text_iface(self): return self if self.text is not None else None
+    def get_collection_iface(self): return self if self.answers_queries else None
     def get_action_iface(self): return self if self.actions else None
     def get_state_set(self): return self
     def contains(self, state): return state == FOCUSED and self.focused
     def clear_cache(self): pass
+    def get_process_id(self): return self.pid
     def get_n_actions(self): return len(self.action_names)
     def get_action_name(self, i): return self.action_names[i]
 
@@ -70,8 +75,38 @@ class Text:
         return True
 
 
+class Query:
+    """Atspi's one-call query, answered by the page itself: here a rule is (focused, roles)."""
+
+    asked = 0
+
+    class StateSet:
+        @staticmethod
+        def new(states): return bool(states)
+
+    class MatchRule:
+        @staticmethod
+        def new(states, _all, _attributes, _any, roles, *_rest): return states, roles
+
+    @classmethod
+    def get_matches(cls, page, rule, *_rest):
+        cls.asked += 1
+        focused, roles = rule
+
+        def below(node):
+            mine = [node] if (not roles or node.role in roles) and (not focused or node.focused) else []
+            return mine + [found for child in node.children for found in below(child)]
+        return below(page)
+
+
 class Bus:
     Text = Text
+    StateSet, MatchRule, Collection = Query.StateSet, Query.MatchRule, Query
+    CollectionMatchType = mock.Mock()
+    CollectionSortOrder = mock.Mock()
+
+    class Role:
+        ENTRY = "entry"
 
     class StateType:
         FOCUSED = FOCUSED
@@ -113,19 +148,6 @@ class Chat:
         return button
 
 
-class OldChat(Chat):
-    """The same in Cursor before 3.33: the send-or-stop control is a nameless icon, told apart by its glyph."""
-
-    def show(self, name: str) -> Node:
-        glyph = {"Send": "\uedad", "Stop": "\uead7"}[name]
-        icon = Node("section", css="anysphere-icon-button", text=cursor_a11y.EMBEDDED,
-                    children=[Node("static", glyph, text=glyph)])
-        holder = Node("section", css="send-with-mode", children=[icon])
-        holder.parent = self.buttons
-        self.buttons.children = [self.buttons.children[0], holder]
-        return icon
-
-
 def window(title: str, *chats: Chat) -> Node:
     panes = Node("section", children=[c.part for c in chats])
     return Node("frame", title, [Node("panel", children=[Node("document web", title, [panes])])])
@@ -140,6 +162,8 @@ class Bridge:
         self.chat, self.pastes, self.suggests, self.asked = chat, pastes, suggests, []
         self.others, self.late = others, late  # the window's other chats; seconds focus takes to show on the bus
         self.elsewhere: list[Node] = []  # what else in the window may hold focus (an editor, a list)
+        self.interrupting = False  # Cursor's Send stops a working turn, for the moment of a "send now"
+        self.on_paste = lambda: None
 
     def focus(self) -> None:
         for box in (*(other.box for other in self.others), *self.elsewhere):
@@ -149,7 +173,9 @@ class Bridge:
     def __call__(self, _chat: str, request: dict) -> Delivery:
         self.asked.append(request)
         box = self.chat.box
-        if "focus" in request:
+        if "interrupting" in request:
+            self.interrupting = request["interrupting"]
+        elif "focus" in request:
             threading.Timer(self.late, self.focus).start() if self.late else self.focus()
         elif "paste" in request and self.pastes > 0:
             self.pastes -= 1
@@ -157,15 +183,17 @@ class Bridge:
             self.chat.say(words + self.suggests)  # a suggestion of Cursor's shows behind the caret
             box.children[-1].caret = len(box.children[-1].text) - len(self.suggests)
             box.selected = False
+            self.on_paste()
         return Delivery.done()
 
 
 def quicken(test: unittest.TestCase) -> None:
     """Every wait short, and the bridge in the window new enough."""
-    waits = {name: 0.2 for name in ("FOCUS_WAIT", "PASTE_WAIT", "SUBMIT_WAIT", "STOP_WAIT", "SETTLE", "NAME_WAIT")}
+    waits = {name: 0.2 for name in ("FOCUS_WAIT", "PASTE_WAIT", "SUBMIT_WAIT", "NAME_WAIT")}
     for patch in (*(mock.patch.object(cursor_a11y, name, wait) for name, wait in waits.items()),
                   mock.patch.object(cursor_a11y, "FOCUS_SETTLE", 0.15),
                   mock.patch.object(cursor_a11y, "log"),
+                  mock.patch.object(cursor_a11y, "_cursors", return_value={CURSOR}),
                   mock.patch.object(cursor_bridge, "window_runs", return_value=True)):
         patch.start()
         test.addCleanup(patch.stop)
@@ -236,70 +264,62 @@ class Sending(unittest.TestCase):
         self.assertIn("didn't take focus", self.send(chat, bridge, others=(other,)))
         self.assertEqual([list(r) for r in bridge.asked], [["focus"]])  # nothing pasted anywhere
 
-    def test_send_now_stops_a_working_chat_first(self):
+    def working_chat(self) -> tuple[Chat, Bridge, list[str]]:
+        """A chat in the middle of a turn, whose Send (there once words are in its box) does what Cursor is set
+        to: with the bridge's "interrupting" on it stops the turn and sends, else the words wait behind it."""
         chat = Chat("", working=True)
-        stop = chat.buttons.children[1]
+        bridge = Bridge(chat)
+        done: list[str] = []
 
-        def stopped() -> None:
-            chat.box.focused = False  # pressing Stop takes focus out of the box
-            chat.show("Send").on_press = lambda: chat.say("")
-        stop.on_press = stopped
+        def typed() -> None:
+            send = Node("push button", "Send")
+            send.parent, chat.buttons.children = chat.buttons, [*chat.buttons.children, send]
+            send.on_press = lambda: (done.append("interrupted" if bridge.interrupting else "queued"), chat.say(""))
+        bridge.on_paste = typed
+        return chat, bridge, done
+
+    def test_send_now_has_the_send_itself_stop_a_working_chat(self):
+        chat, bridge, done = self.working_chat()
+        self.assertEqual(self.send(chat, bridge, urgent=True), "")
+        self.assertEqual(done, ["interrupted"])
+        self.assertEqual(chat.buttons.children[1].pressed, 0)  # its Stop button is not what stops it
+        self.assertEqual([r["interrupting"] for r in bridge.asked if "interrupting" in r], [True, False])
+        self.assertFalse(bridge.interrupting)
+
+    def test_a_plain_send_to_a_working_chat_waits_its_turn(self):
+        chat, bridge, done = self.working_chat()
+        self.assertEqual(self.send(chat, bridge), "")
+        self.assertEqual(done, ["queued"])
+        self.assertFalse(any("interrupting" in r for r in bridge.asked))
+
+    def test_send_now_to_an_idle_chat_is_a_plain_send(self):
+        chat = Chat()
+        chat.buttons.children[1].on_press = lambda: chat.say("")
         bridge = Bridge(chat)
         self.assertEqual(self.send(chat, bridge, urgent=True), "")
-        self.assertEqual(stop.pressed, 1)
-        self.assertEqual([list(r)[0] for r in bridge.asked][-1], "paste")
+        self.assertFalse(any("interrupting" in r for r in bridge.asked))
 
-    def test_words_cursor_puts_back_after_a_stop_are_a_draft_in_front(self):
-        chat = Chat("", working=True)
-        sent = []
+    def test_cursor_is_never_left_interrupting(self):
+        chat, bridge, done = self.working_chat()
+        with mock.patch.object(cursor_a11y, "_press", side_effect=RuntimeError("gone")):
+            self.send(chat, bridge, urgent=True)
+        self.assertFalse(bridge.interrupting)
+        chat, bridge, done = self.working_chat()
+        with mock.patch.object(cursor_a11y, "_press", return_value=False):
+            self.assertIn("no Send button", self.send(chat, bridge, urgent=True))
+        self.assertFalse(bridge.interrupting)
 
-        def stopped() -> None:
-            chat.show("Send").on_press = lambda: (sent.append(chat.words()), chat.say(""))
-            threading.Timer(0.1, chat.say, ["the stopped question"]).start()  # a moment after it stops
-        chat.buttons.children[1].on_press = stopped
-        self.assertEqual(self.send(chat, Bridge(chat), urgent=True), "")
-        self.assertEqual(sent, ["the stopped question hello there"])
+    def test_a_bridge_that_cant_interrupt_gets_nothing_sent(self):
+        from voice.delivery import Refusal
+        chat, bridge, done = self.working_chat()
 
-    def test_stopped_words_put_back_in_a_box_of_their_own_are_left_there(self):
-        chat, bubble = Chat("", working=True), Chat()  # 3.18: the stopped message becomes a box above, focused
-        bubble.buttons.children[1].name = "Voice Input"
-        sent = []
-
-        def put_back() -> None:
-            bubble.say("the stopped question")
-            bubble.box.focused, chat.box.focused = True, False
-
-        def stopped() -> None:
-            chat.show("Send").on_press = lambda: (sent.append(chat.words()), chat.say(""))
-            threading.Timer(0.1, put_back).start()
-        chat.buttons.children[1].on_press = stopped
-        bridge = Bridge(chat)
-        focus = bridge.__call__
-
-        def ask(_chat: str, request: dict):
-            if "focus" in request:
-                bubble.box.focused = False  # the bridge focuses the chat's own box, by its id
-            return focus(_chat, request)
-        bus = Bus(window("ws - Cursor", bubble, chat))
-        with mock.patch.object(cursor_a11y, "_atspi", return_value=bus), \
-                mock.patch.object(cursor_bridge, "ask_window", ask):
-            self.assertEqual(cursor_a11y.send("ws", CHAT, "hello there", urgent=True), "")
-        self.assertEqual(sent, ["hello there"])
-        self.assertEqual(bubble.words(), "the stopped question")
-
-    def test_cursor_before_3_33_is_sent_by_its_nameless_icon(self):
-        chat = OldChat("my draft")
-        sent = []
-        chat.buttons.children[1].children[0].on_press = lambda: (sent.append(chat.words()), chat.say(""))
-        self.assertEqual(self.send(chat, Bridge(chat)), "")
-        self.assertEqual(sent, ["my draft hello there"])
-
-    def test_an_icon_with_an_unknown_glyph_is_not_pressed(self):
-        chat = OldChat()
-        icon = chat.buttons.children[1].children[0]
-        icon.children[0].text = "\uffff"
-        self.assertIn("no Send button", self.send(chat, Bridge(chat)))
-        self.assertEqual(icon.pressed, 0)
+        def ask(_chat: str, request: dict) -> Delivery:
+            if request.get("interrupting"):
+                return Delivery.refused(Refusal.BRIDGE_SAID, "settings can't be written")
+            return bridge(_chat, request)
+        got = self.send(chat, ask, urgent=True)
+        self.assertIn("settings can't be written", got)
+        self.assertEqual((done, chat.words()), ([], ""))  # not queued instead, and taken out of the box again
 
     def test_the_box_that_read_back_is_the_one_sent_even_if_focus_moves(self):
         chat, other = Chat(), Chat("another chat's draft")
@@ -331,6 +351,14 @@ class Sending(unittest.TestCase):
         chat.buttons.children[1].on_press = lambda: chat.say("n")  # Cursor took it; the user's next letter
         self.assertEqual(self.send(chat, Bridge(chat)), "")
         self.assertEqual(chat.words(), "n")
+
+    def test_an_empty_box_has_its_caret_at_its_start(self):
+        chat = Chat()
+        line = chat.box.children[-1]
+        self.assertEqual(line.text, "\n")  # as the bus reads an empty line
+        chat.buttons.children[1].on_press = lambda: chat.say("")
+        self.send(chat, Bridge(chat, pastes=0))
+        self.assertEqual(line.caret, 0)  # not asked to go behind the line break, where it can't
 
     def test_a_caret_that_stays_inside_the_draft_gets_nothing_pasted(self):
         chat = Chat("ab cd")
@@ -537,11 +565,46 @@ class Sending(unittest.TestCase):
         self.assertEqual(self.send(chat, Bridge(chat)), "")
         self.assertEqual(chat.words(), "")  # the draft isn't pasted back to be sent again
 
+    def test_a_page_that_answers_queries_is_asked_instead_of_walked(self):
+        chat, other = Chat("my draft"), Chat("B's draft")
+        sent = []
+        chat.buttons.children[1].on_press = lambda: (sent.append(chat.words()), chat.say(""))
+        bus = Bus(window("ws - Grok Build", other, chat))
+        page = bus.desktop.children[0].children[0].children[0].children[0]
+        page.answers_queries = True
+        Query.asked = 0
+        find = cursor_a11y._under
+        walked = []
+
+        def walk(node, wanted, deepest, depth=0):
+            walked.append(deepest) if depth == 0 else None
+            return find(node, wanted, deepest, depth)
+        with mock.patch.object(cursor_a11y, "_atspi", return_value=bus), \
+                mock.patch.object(cursor_a11y, "_under", walk), \
+                mock.patch.object(cursor_bridge, "ask_window", Bridge(chat, others=(other,))):
+            self.assertEqual(cursor_a11y.send("ws", CHAT, "hello there"), "")
+        self.assertEqual(sent, ["my draft hello there"])
+        self.assertGreater(Query.asked, 0)
+        self.assertNotIn(cursor_a11y.DEEPEST, walked)  # the whole page was never walked
+
+    def test_a_page_whose_one_call_answer_fails_is_walked_instead(self):
+        chat = Chat()
+        chat.buttons.children[1].on_press = lambda: chat.say("")
+        bus = Bus(window("ws - Grok Build", chat))
+        bus.desktop.children[0].children[0].children[0].children[0].answers_queries = True
+        with mock.patch.object(cursor_a11y, "_atspi", return_value=bus), \
+                mock.patch.object(Query, "get_matches", side_effect=RuntimeError("not implemented")), \
+                mock.patch.object(cursor_bridge, "ask_window", Bridge(chat)):
+            self.assertEqual(cursor_a11y.send("ws", CHAT, "hello there"), "")
+
     def test_not_a_chat_id(self):
         self.assertEqual(cursor_a11y.send("ws", "x'] ; alert(1)", "hi"), "not a chat id")
 
 
 class Seeing(unittest.TestCase):
+    def setUp(self) -> None:
+        quicken(self)
+
     def on(self, bus: Bus | None):
         return mock.patch.object(cursor_a11y, "_atspi", return_value=bus)
 
@@ -563,17 +626,12 @@ class Seeing(unittest.TestCase):
     def test_generating_is_a_stop_button_beside_any_box(self):
         with self.on(Bus(window("ws - Cursor", Chat(), Chat(working=True)))):
             self.assertIs(cursor_a11y.generating("ws"), True)
-        with self.on(Bus(window("ws - Cursor", OldChat(), OldChat(working=True)))):
-            self.assertIs(cursor_a11y.generating("ws"), True)
-        with self.on(Bus(window("ws - Cursor", OldChat(), OldChat()))):
-            self.assertIs(cursor_a11y.generating("ws"), False)
         with self.on(Bus(window("ws - Cursor", Chat(), Chat()))):
             self.assertIs(cursor_a11y.generating("ws"), False)
         with self.on(Bus(window("ws - Cursor"))):  # no chat on screen
             self.assertIs(cursor_a11y.generating("ws"), False)
 
     def test_the_chat_the_bridge_focused_alone_answers_for_a_stop(self):
-        quicken(self)
         idle, busy = Chat(), Chat(working=True)
         idle.buttons.children[1].name = "Voice Input"  # an empty idle box shows neither Send nor Stop
         with self.on(Bus(window("ws - Cursor", idle, busy))):
@@ -593,13 +651,28 @@ class Seeing(unittest.TestCase):
         with self.on(Bus(window("ws - Cursor", changed, Chat(working=True)))):
             self.assertIs(cursor_a11y.generating("ws"), True)
 
-    def test_another_program_failing_on_the_bus_doesnt_hide_cursor(self):
+    def test_a_program_that_isnt_cursor_is_asked_nothing(self):
         bus = Bus(window("ws - Cursor", Chat()))
-        hung = Node("application", "hung")
-        hung.get_child_count = mock.Mock(side_effect=RuntimeError("no reply"))
-        bus.desktop.children.insert(0, hung)
+        slow = Node("application", "the desktop's shell", [Node("frame", "ws - Cursor")])
+        slow.pid = 77
+        slow.get_child_count = mock.Mock(side_effect=AssertionError("asked for its windows"))
+        leaving = Node("application", "leaving")
+        leaving.get_process_id = mock.Mock(side_effect=RuntimeError("gone from the bus"))
+        bus.desktop.children[:0] = [slow, leaving]
         with self.on(bus):
             self.assertTrue(cursor_a11y.available("ws"))
+
+
+class Cursors(unittest.TestCase):
+    def test_the_cursors_are_the_processes_of_its_program_above_each_bridge(self):
+        from pathlib import Path
+        notes = [(Path("a"), {"pid": 300}), (Path("b"), {"pid": "x"}), (Path("c"), {"pid": 900})]
+        above = {300: 200, 200: 100, 100: 50, 50: 1}  # extension host, Cursor, the terminal it was started from
+        programs = {300: "/opt/cursor", 200: "/opt/cursor", 100: "/usr/bin/konsole", 50: "/usr/lib/systemd"}
+        with mock.patch.object(cursor_bridge, "live_notes", return_value=notes), \
+                mock.patch("voice.desktop.cursor_term.parent", lambda pid: above.get(pid, 0)), \
+                mock.patch.object(cursor_a11y, "_program", lambda pid: programs.get(pid, "")):
+            self.assertEqual(cursor_a11y._cursors(), {300, 200})  # 900 is gone: nothing of it
 
 
 class Renaming(unittest.TestCase):

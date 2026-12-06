@@ -12,11 +12,28 @@ function terminal(name, pid, options) {
   return { name, processId: Promise.resolve(pid), creationOptions: options || {},
            sendText: (text, execute) => { assert.strictEqual(execute, false); sent.push([name, text]); } };
 }
+// Cursor's settings at the user's level, and the extension's own storage (kept across windows and restarts)
+const settings = {};
+const written = [];  // [key, value] for every settings write
+const elsewhere = {};  // what Cursor itself ("defaultValue") or the workspace ("workspaceValue") says of a key
+let unwritable = false;  // settings.json can't be written (open with unsaved edits)
+const settingsApi = {
+  inspect: (key) => ({ defaultValue: "queue", globalValue: settings[key], ...elsewhere }),
+  update: async (key, value, target) => {
+    assert.strictEqual(target, 1);
+    if (unwritable) throw new Error("Unable to write into user settings");
+    written.push([key, value]);
+    if (value === undefined) delete settings[key]; else settings[key] = value;
+  },
+};
+const stored = {};
+const globalState = { get: (key) => stored[key], update: async (key, value) => { stored[key] = value; } };
 const vscode = {
   env: { remoteName: undefined },
   window: { terminals: [terminal("bash", 300), terminal("pseudo", 301, { pty: {} }),
                         terminal("slow", 302), terminal("other", 310)] },
-  workspace: { name: "ws", workspaceFolders: [] },
+  workspace: { name: "ws", workspaceFolders: [], getConfiguration: () => settingsApi },
+  ConfigurationTarget: { Global: 1 },
   commands: { executeCommand: (id, ...args) => run(id, ...args), getCommands: async () => [] },
 };
 // What Cursor would do with a command: each is noted; a paste takes the clipboard's text; `open` are the chats
@@ -242,7 +259,16 @@ function ask(sock, line) {
 
   // Over its socket: the note says its version, chat requests keep their 4 KB line, words may be longer
   const subscriptions = [];
-  extension.activate({ subscriptions });
+  // A window reloaded in the middle of a "send now" left Cursor interrupting: the next bridge to start puts the
+  // user's own value back
+  const NEW = "cursor.composer.queueMessageDefaultBehavior";
+  settings[NEW] = "stop-and-send";
+  stored["henchline.newMessagesBefore"] = { own: "steer" };
+  extension.activate({ subscriptions, globalState });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepStrictEqual([settings[NEW], stored["henchline.newMessagesBefore"]], ["steer", undefined]);
+  delete settings[NEW];
+  written.length = 0;
   const dir = path.join(os.homedir(), ".local/state/ptt/cursor-bridge");
   const sock = path.join(dir, `${process.pid}.sock`);
   for (let i = 0; i < 50 && !fs.existsSync(path.join(dir, `${process.pid}.json`)); i++) {
@@ -281,13 +307,24 @@ function ask(sock, line) {
   assert.deepStrictEqual(said, { ok: true });
   assert.deepStrictEqual(ran.splice(0), [["composer.focusComposer", chat], ["editor.action.clipboardPasteAction"]]);
   assert.deepStrictEqual(pastes.splice(0), ["one\ntwo[201~"]);
-  assert.strictEqual(clipboard, "mine");
+  // Answered as soon as Cursor has the paste; the clipboard's own text is back a moment later, and a paste
+  // asked for meanwhile waits for that (else it would save the first one's words as the user's)
+  assert.strictEqual(clipboard, "one\ntwo[201~");
   said = JSON.parse(await ask(sock, JSON.stringify({ paste: chat, text: long }) + "\n"));  // may be a long line
   assert.deepStrictEqual([said, pastes.splice(0)], [{ ok: true }, [long]]);
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  assert.strictEqual(clipboard, "mine");
   ran.length = 0;
   assert.match(JSON.parse(await ask(sock, JSON.stringify({ paste: chat, text: "\x07" }) + "\n")).why, /no words/);
   assert.match(JSON.parse(await ask(sock, JSON.stringify({ paste: "nope", text: "x" }) + "\n")).why, /not a chat id/);
   assert.deepStrictEqual([ran, pastes], [[], []]);
+  // A clipboard that can't be read is answered with the reason at once, and nothing is pasted or overwritten
+  const readText = vscode.env.clipboard.readText;
+  vscode.env.clipboard.readText = async () => { throw new Error("clipboard busy"); };
+  assert.match(JSON.parse(await ask(sock, JSON.stringify({ paste: chat, text: "x" }) + "\n")).why, /clipboard busy/);
+  vscode.env.clipboard.readText = readText;
+  assert.deepStrictEqual([pastes, clipboard], [[], "mine"]);
+  ran.length = 0;
   // A chat this window doesn't have open gets no paste: Cursor's focus command says yes to any id
   const other = "99999999-1234-1234-1234-123456789abc";
   assert.match(JSON.parse(await ask(sock, JSON.stringify({ paste: other, text: "x" }) + "\n")).why, /isn't open/);
@@ -302,7 +339,7 @@ function ask(sock, line) {
   assert.deepStrictEqual([said, ran.splice(0), pastes], [{ ok: true }, [["composer.renameChat", chat]], []]);
   // The name box's steps, each asked for by Henchline once it has seen the box: the name as one plain line
   said = JSON.parse(await ask(sock, JSON.stringify({ name_box: "paste", name: " new\n\x1bname " }) + "\n"));
-  assert.deepStrictEqual([said, pastes.splice(0), clipboard], [{ ok: true }, ["new  name"], "mine"]);
+  assert.deepStrictEqual([said, pastes.splice(0)], [{ ok: true }, ["new  name"]]);
   assert.deepStrictEqual(ran.splice(0), [["editor.action.clipboardPasteAction"]]);  // no chat focused: the box is
   assert.deepStrictEqual(JSON.parse(await ask(sock, JSON.stringify({ name_box: "accept" }) + "\n")), { ok: true });
   assert.deepStrictEqual(JSON.parse(await ask(sock, JSON.stringify({ name_box: "close" }) + "\n")), { ok: true });
@@ -310,6 +347,65 @@ function ask(sock, line) {
                                          ["workbench.action.closeQuickOpen"]]);
   assert.match(JSON.parse(await ask(sock, JSON.stringify({ name_box: "paste", name: " " }) + "\n")).why, /no name/);
   assert.match(JSON.parse(await ask(sock, JSON.stringify({ name_box: "type" }) + "\n")).why, /not a name box step/);
+  // "Send now": Cursor's own setting has its Send stop a working turn, and the user's value comes back after
+  for (const own of [undefined, "steer"]) {
+    if (own === undefined) delete settings[NEW]; else settings[NEW] = own;
+    assert.deepStrictEqual(JSON.parse(await ask(sock, JSON.stringify({ interrupting: true }) + "\n")), { ok: true });
+    assert.strictEqual(settings[NEW], "stop-and-send");
+    // asked twice (a second send-now before the first ended): the user's value is still the one remembered
+    await ask(sock, JSON.stringify({ interrupting: true }) + "\n");
+    assert.deepStrictEqual(JSON.parse(await ask(sock, JSON.stringify({ interrupting: false }) + "\n")), { ok: true });
+    assert.strictEqual(settings[NEW], own);
+    assert.strictEqual(NEW in settings, own !== undefined);  // no value of the user's: the key is gone again
+  }
+  written.length = 0;
+  await ask(sock, JSON.stringify({ interrupting: false }) + "\n");  // nothing remembered: nothing written
+  assert.deepStrictEqual(written, []);
+  const on = JSON.stringify({ interrupting: true }) + "\n";
+  const off = JSON.stringify({ interrupting: false }) + "\n";
+  // A Cursor without that setting, or a workspace that sets it itself, is refused: nothing written or remembered
+  elsewhere.defaultValue = undefined;
+  assert.match(JSON.parse(await ask(sock, on)).why, /no stop-and-send/);
+  delete elsewhere.defaultValue;
+  elsewhere.workspaceValue = "steer";
+  assert.match(JSON.parse(await ask(sock, on)).why, /workspace's own settings/);
+  delete elsewhere.workspaceValue;
+  assert.deepStrictEqual([written, stored["henchline.newMessagesBefore"]], [[], undefined]);
+  // Settings that can't be written: refused with the reason, and nothing stays remembered to be "put back" later
+  unwritable = true;
+  assert.match(JSON.parse(await ask(sock, on)).why, /Unable to write/);
+  unwritable = false;
+  assert.strictEqual(stored["henchline.newMessagesBefore"], undefined);
+  await ask(sock, off);
+  assert.deepStrictEqual(written, []);
+  // Already stop-and-send with nothing remembered (the user's own choice, or another window mid-send): left as
+  // it is, and not remembered as the value to put back
+  settings[NEW] = "stop-and-send";
+  assert.deepStrictEqual(JSON.parse(await ask(sock, on)), { ok: true });
+  await ask(sock, off);
+  assert.deepStrictEqual([written, settings[NEW]], [[], "stop-and-send"]);
+  assert.strictEqual(stored["henchline.newMessagesBefore"], undefined);
+  delete settings[NEW];
+  // Never asked to end it (Henchline died mid-send): the bridge puts the user's value back by itself
+  const realTimeout = global.setTimeout;
+  global.setTimeout = (work, ms, ...rest) => realTimeout(work, ms >= 10000 ? 30 : ms, ...rest);  // its ten seconds
+  await ask(sock, on);
+  assert.strictEqual(settings[NEW], "stop-and-send");
+  await new Promise((resolve) => realTimeout(resolve, 120));
+  assert.deepStrictEqual([settings[NEW], stored["henchline.newMessagesBefore"]], [undefined, undefined]);
+  // A restore that can't be written just then is said, and tried again by itself
+  await ask(sock, on);
+  unwritable = true;
+  assert.match(JSON.parse(await ask(sock, off)).why, /Unable to write/);
+  assert.strictEqual(settings[NEW], "stop-and-send");
+  unwritable = false;
+  await new Promise((resolve) => realTimeout(resolve, 120));
+  assert.deepStrictEqual([settings[NEW], stored["henchline.newMessagesBefore"]], [undefined, undefined]);
+  global.setTimeout = realTimeout;
+  written.length = 0;
+  assert.match(JSON.parse(await ask(sock, JSON.stringify({ interrupting: "yes" }) + "\n")).why, /not a chat id/);
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  assert.strictEqual(clipboard, "mine");
   // Cursor 3.33 has no "cycle model" command: the request is gone
   assert.match(JSON.parse(await ask(sock, JSON.stringify({ cycle: chat }) + "\n")).why, /not a chat id/);
   assert.deepStrictEqual([ran, pastes], [[], []]);

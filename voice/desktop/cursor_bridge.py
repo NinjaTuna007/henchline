@@ -153,7 +153,8 @@ def ask_selected(chat: str, request: dict) -> Delivery:
     return ask_window(chat, request)
 
 
-KEYLESS = (0, 3, 0)  # the first bridge with {"focus"}, {"paste"} and {"name_box"}, which cursor_a11y needs
+KEYLESS = (0, 4, 0)  # the first bridge with all cursor_a11y asks of it: {"focus"}, {"paste"}, {"name_box"} (0.3.0)
+# and {"interrupting"}
 
 
 def window_runs(chat: str, needed: tuple[int, ...]) -> bool:

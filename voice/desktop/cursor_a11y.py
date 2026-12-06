@@ -12,6 +12,7 @@ terminal or text field that had it.
 
 from __future__ import annotations
 
+import os
 import time
 from collections.abc import Callable
 from typing import Any
@@ -25,8 +26,6 @@ BOX_CLASS = "aislash-editor-input"  # the chat's input box, as Cursor's page nam
 # The box's own buttons, by the names Cursor gives them (its interface is English only)
 SEND, STOP = "Send", "Stop"
 BAR_CLASS = "full-input-box"  # a chat's input as a whole: its box and its buttons
-ICON_HOLDER = "send-with-mode"  # before 3.33: what holds the nameless send-or-stop icon
-ICON_GLYPHS = {"\uedad": SEND, "\uead7": STOP}  # that icon's glyph (Cursor 3.18.25)
 FOCUSES = "activate"  # the action by which a text field takes focus, and does nothing else
 NAME_BOX = "Chat name"  # the placeholder of the box Cursor's own rename opens
 DEEPEST = 80  # levels of the page walked down from the window
@@ -37,8 +36,6 @@ FOCUS_WAIT = 2.0  # seconds for the box to take focus after the bridge asked
 FOCUS_SETTLE = 0.3  # seconds for a focus change inside Cursor to reach the bus
 CARET_WAIT = 0.5  # seconds for a caret move to show on the bus
 PASTE_WAIT = 3.0  # seconds for pasted words to show in the box
-STOP_WAIT = 5.0  # seconds for a stopped chat to show no Stop button any more
-SETTLE = 1.5  # seconds a stopped chat's box must stay unchanged before it is read (3.18 put them back after 1 s)
 NAME_WAIT = 5.0  # seconds for Cursor's name box to open, and to close once accepted
 EMBEDDED = "\ufffc"  # stands for a child in a parent's text
 UNSURE = ", and its words may still be in that chat's box"
@@ -66,13 +63,40 @@ def _children(node: Any) -> list[Any]:
             if child is not None]
 
 
-def _frames(app: Any, where: str) -> list[Any]:
-    """That application's windows titled as Cursor's for that workspace; none for one that doesn't answer (any
-    program on the bus may hang or leave while it is asked)."""
+def _program(pid: int) -> str:
+    """The program file a process runs, "" when it is gone or not the user's to read."""
     try:
+        return os.readlink(f"/proc/{pid}/exe")
+    except OSError:
+        return ""
+
+
+def _cursors() -> set[int]:
+    """The process ids of the Cursors that run a Henchline bridge: each bridge's own process (a window's
+    extension host) and those above it that run the same program, of which one is the process the accessibility
+    bus knows Cursor by. What started Cursor (a terminal, the desktop) runs another program and is left out."""
+    from voice.desktop import cursor_bridge
+    from voice.desktop.cursor_term import parent
+    found: set[int] = set()
+    for _, window in cursor_bridge.live_notes():
+        pid = window.get("pid")
+        program = _program(pid) if isinstance(pid, int) else ""
+        while program and isinstance(pid, int) and pid > 1 and _program(pid) == program:
+            found.add(pid)
+            pid = parent(pid)
+    return found
+
+
+def _frames(app: Any, where: str, cursors: set[int]) -> list[Any]:
+    """That application's windows titled as Cursor's for that workspace, when it is one of those Cursors. Any
+    other program on the bus is asked nothing: the desktop's own shell took seven seconds to list its windows
+    once (2026-12-06), and every look here would have waited for it. None for one that doesn't answer."""
+    try:
+        if app.get_process_id() not in cursors:  # answered by the bus itself, not by the program
+            return []
         return [frame for frame in _children(app)
                 if frame.get_role_name() == "frame" and cursor_titled(frame.get_name() or "", where)]
-    except Exception:  # noqa: BLE001 - another program's trouble isn't Cursor's
+    except Exception:  # noqa: BLE001 - a program leaving the bus while it is asked
         return []
 
 
@@ -84,7 +108,8 @@ def _window(where: str) -> Any:
         return None
     desktop = atspi.get_desktop(0)
     desktop.clear_cache()  # this process may live for days: nothing remembered from the last look
-    found = [frame for app in _children(desktop) for frame in _frames(app, where)]
+    cursors = _cursors()
+    found = [frame for app in _children(desktop) for frame in _frames(app, where, cursors)]
     return found[0] if len(found) == 1 else None
 
 
@@ -102,9 +127,30 @@ def _under(node: Any, wanted: Callable[[Any], bool], deepest: int, depth: int = 
     return [found for child in _children(node) for found in _under(child, wanted, deepest, depth + 1)]
 
 
-def _boxes(window: Any) -> list[Any]:
-    """Every chat input box in that window."""
-    return _under(window, lambda node: node.get_role_name() == "entry" and BOX_CLASS in _classes(node), DEEPEST)
+def _on_page(window: Any, entry: bool = False, focused: bool = False) -> list[Any]:
+    """The nodes of that window's page that are text fields (entry), hold focus (focused), or both. Asked of
+    Cursor in one call where its page answers such a question: walking the page node by node took half a second
+    with a long chat open, and more while an answer streamed (2026-12-06). Walked where it doesn't."""
+    atspi = _atspi()
+    for document in _under(window, lambda node: node.get_role_name() == "document web", PAGE_WITHIN)[:1]:
+        collection = document.get_collection_iface()
+        if collection is not None:
+            match = atspi.CollectionMatchType
+            rule = atspi.MatchRule.new(
+                atspi.StateSet.new([atspi.StateType.FOCUSED] if focused else []), match.ALL, {}, match.ANY,
+                [atspi.Role.ENTRY] if entry else [], match.ANY, [], match.ALL, False)
+            try:
+                return list(atspi.Collection.get_matches(
+                    collection, rule, atspi.CollectionSortOrder.CANONICAL, 0, True))
+            except Exception as error:  # noqa: BLE001 - the page can't answer after all: walked instead
+                _unreadable("asking the page in one call", error)
+    return _under(window, lambda node: (not entry or node.get_role_name() == "entry")
+                  and (not focused or _focused(node)), DEEPEST)
+
+
+def _boxes(window: Any, focused: bool = False) -> list[Any]:
+    """Every chat input box in that window, or only those holding focus."""
+    return [node for node in _on_page(window, entry=True, focused=focused) if BOX_CLASS in _classes(node)]
 
 
 def _text(node: Any, upto: int | None = None) -> str:
@@ -155,23 +201,18 @@ def _bar(box: Any) -> Any:
 
 
 def _says(control: Any) -> str:
-    """What a box's control does now: SEND, STOP, or "" for any other. Cursor 3.33 names its buttons; before,
-    the control has no name and no role, and its glyph says which of the two it is at the moment."""
-    if control.get_role_name() == "push button":
-        return control.get_name() if control.get_name() in (SEND, STOP) else ""
-    return ICON_GLYPHS.get(_text(control).strip(), "")
+    """What a box's button does now: SEND, STOP, or "" for any other."""
+    return control.get_name() if control.get_name() in (SEND, STOP) else ""
 
 
 def _controls(box: Any) -> list[Any] | None:
-    """That box's own controls that send or stop now; None when its part of the page isn't found (Cursor changed
+    """That box's own buttons that send or stop now; None when its part of the page isn't found (Cursor changed
     its page: nothing is known about that chat then)."""
     bar = _bar(box)
     if bar is None:
         return None
-    named = _under(bar, lambda node: node.get_role_name() == "push button", BAR_DEEP)
-    icons = [icon for holder in _under(bar, lambda node: ICON_HOLDER in _classes(node), BAR_DEEP)
-             for icon in _children(holder)[:1]]
-    return [control for control in named + icons if _says(control)]
+    return [button for button in _under(bar, lambda node: node.get_role_name() == "push button", BAR_DEEP)
+            if _says(button)]
 
 
 def _button(box: Any, name: str) -> Any:
@@ -180,8 +221,7 @@ def _button(box: Any, name: str) -> Any:
 
 
 def _press(control: Any, name: str) -> bool:
-    """That control pressed, if it still says `name` at this moment (before 3.33 one icon is Send and Stop in
-    turn: a Stop that became Send would send the user's draft)."""
+    """That button pressed, if it still says `name` at this moment."""
     action = control.get_action_iface()
     return _says(control) == name and action is not None and bool(action.do_action(0))
 
@@ -189,7 +229,7 @@ def _press(control: Any, name: str) -> bool:
 def _focused_box(where: str) -> Any:
     """The one chat box holding Cursor's focus in that window, else None."""
     window = _window(where)
-    held = [box for box in _boxes(window) if _focused(box)] if window is not None else []
+    held = _boxes(window, focused=True) if window is not None else []
     return held[0] if len(held) == 1 else None
 
 
@@ -199,7 +239,7 @@ def _focus_holder(where: str) -> Any:
     focus was is a courtesy to the user, never a reason not to send."""
     try:
         window = _window(where)
-        held = _under(window, _focused, DEEPEST) if window is not None else []
+        held = _on_page(window, focused=True) if window is not None else []
         return held[0] if len(held) == 1 else None
     except Exception as error:  # noqa: BLE001 - a node gone mid-walk, a timeout: unknown
         _unreadable("reading what holds focus", error)
@@ -224,20 +264,6 @@ def _give_back_focus(where: str, holder: Any) -> None:
         _unreadable("giving focus back", error)
 
 
-def _settled_box(where: str) -> Any:
-    """The focused chat box once its text reads the same twice, SETTLE apart (within STOP_WAIT); None when no
-    one chat box holds focus."""
-    until = time.monotonic() + STOP_WAIT + SETTLE
-    box = _focused_box(where)
-    while box is not None and time.monotonic() < until:
-        text = _text(box)
-        time.sleep(SETTLE)
-        box = _focused_box(where)
-        if box is not None and _text(box) == text:
-            break
-    return box
-
-
 def _wait(seconds: float, done: Callable[[], Any]) -> Any:
     """What done() returns once it is truthy, asked every tenth of a second; its last answer after `seconds`."""
     until = time.monotonic() + seconds
@@ -250,13 +276,14 @@ def _wait(seconds: float, done: Callable[[], Any]) -> Any:
 
 def _caret_to_end(box: Any) -> bool:
     """The caret after the last character of the box, so a paste lands behind a draft of the user's, and seen to
-    be there: a caret left inside a draft would have the words pasted into its middle."""
+    be there: a caret left inside a draft would have the words pasted into its middle. An empty line reads as one
+    line break, which the caret can't go behind: its end is its start."""
     lines = _children(box)
     last = lines[-1].get_text_iface() if lines else None
     if last is None:
         return False
     text = _atspi().Text
-    end = text.get_character_count(last)
+    end = len((text.get_text(last, 0, -1) or "").rstrip("\n"))
     return bool(text.set_caret_offset(last, end)) and bool(
         _wait(CARET_WAIT, lambda: text.get_caret_offset(last) == end))
 
@@ -368,29 +395,6 @@ def _put_back(where: str, chat: str, before: str) -> str:
         return UNSURE
 
 
-def _stop(where: str, chat: str, box: Any) -> Any:
-    """"Send now": a working chat is stopped first, as Escape does for an agent in a terminal. That chat's box
-    again, to write in, once the chat has stopped and Cursor is done with the box."""
-    stop = _button(box, STOP)
-    if stop is None:
-        return box
-    _press(stop, STOP)  # not pressed when it stopped by itself this instant: the wait below sees either
-
-    def stopped() -> bool:
-        # Pressing Stop takes focus out of the box: the bridge puts it back there
-        held = _focus(where, chat)
-        return held is not None and _button(held, STOP) is None
-    if not _wait(STOP_WAIT, stopped):
-        raise _Refused("that chat didn't stop, so nothing was sent")
-    # Cursor puts the words of the stopped turn back a moment later (3.18: in a box of their own, which takes
-    # focus; or in this box, where they are a draft like any other): read only once that is over
-    _settled_box(where)
-    box = _focus(where, chat)
-    if box is None:
-        raise _Refused("that chat's box lost focus in Cursor, so nothing was sent")
-    return box
-
-
 def _taken(where: str, chat: str, box: Any, sent: str) -> bool | None:
     """After Send was pressed on `box`: True once that chat's box is read and no longer holds what was sent (the
     user may type there again at once), False when it still held it at the last look within SUBMIT_WAIT, None
@@ -412,45 +416,70 @@ def _taken(where: str, chat: str, box: Any, sent: str) -> bool | None:
         time.sleep(0.1)
 
 
+def _write(where: str, chat: str, box: Any, before: str, words: str) -> tuple[Any, Any]:
+    """The words pasted behind `before` in that chat's box: the box that reads them back, and its Send button.
+    One box from there on: the one that read back the words is the one whose Send is pressed."""
+    _ask(chat, {"paste": chat, "text": words})
+
+    def holding() -> Any:
+        held = _focused_box(where)
+        return held if held is not None and same_words(_text_to_caret(held), before + words) else None
+    box = _wait(PASTE_WAIT, holding)
+    if box is None:
+        raise _Refused("the words didn't land in that chat's box, so nothing was sent")
+    send = _button(box, SEND)
+    if send is None:
+        raise _Refused(NO_SEND)
+    return box, send
+
+
+def _interrupting(chat: str, on: bool) -> None:
+    """While on, a message sent in that chat's Cursor stops the turn the chat is working on and goes out at once
+    (the bridge sets Cursor's own setting for new messages, and puts the user's value back when asked to, or by
+    itself after ten seconds). Turning it on may refuse; turning it off never raises."""
+    if on:
+        _ask(chat, {"interrupting": True})
+        return
+    try:
+        _ask(chat, {"interrupting": False})
+    except Exception as error:  # noqa: BLE001 - the bridge puts it back by itself
+        _unreadable("ending a send-now", error)
+
+
 def _send(where: str, chat: str, message: str, urgent: bool) -> str:
-    """FOCUS is held throughout: about 15 s when every wait of a plain send runs out, about 35 s for a "send now"
-    that also has to put the box back."""
+    """FOCUS is held throughout: about 15 s when every wait runs out and the box has to be put back."""
     box = _focus(where, chat)
     if box is None:
         return "that chat's box didn't take focus in Cursor"
-    if urgent:
-        box = _stop(where, chat, box)
+    # "Send now" for a chat that is working: its Send stops the turn and sends, instead of queueing behind it.
+    # (A box whose buttons can't be found shows no Stop here either: its send is then a plain one.)
+    interrupt = urgent and _button(box, STOP) is not None
     if not _caret_to_end(box):
         return "I couldn't put the caret behind what is in that chat's box, so nothing was written"
     before = _text_to_caret(box)
     # A draft of the user's stays in front, a space apart
     words = (" " if before.strip() else "") + message.strip()
     try:
-        _ask(chat, {"paste": chat, "text": words})
-
-        # One box from here on: the one that reads back the words is the one whose Send is pressed
-        def holding() -> Any:
-            held = _focused_box(where)
-            return held if held is not None and same_words(_text_to_caret(held), before + words) else None
-        box = _wait(PASTE_WAIT, holding)
-        if box is None:
-            raise _Refused("the words didn't land in that chat's box, so nothing was sent")
-        send = _button(box, SEND)
-        if send is None:
-            raise _Refused(NO_SEND)
-    except _Refused as refused:  # the words may be in the box (a paste whose answer was lost, too): they come out
-        return str(refused) + _put_back(where, chat, before)
-    except Exception as error:  # noqa: BLE001 - likewise, before the fault is told
-        _unreadable("sending", error)
-        return (f"Cursor's accessibility bus failed before the words were sent ({type(error).__name__})"
-                + _put_back(where, chat, before))
-    try:
-        if not _press(send, SEND):
-            return NO_SEND + _put_back(where, chat, before)
-    except Exception as error:  # noqa: BLE001 - the press may have reached Cursor all the same: the box will tell
-        _unreadable("pressing Send", error)
-    # Send is pressed: from here the box is put back only when it is seen to hold the words still
-    took = _taken(where, chat, box, before + words)
+        try:
+            box, send = _write(where, chat, box, before, words)
+            if interrupt:
+                _interrupting(chat, True)
+        except _Refused as refused:  # the words may be in the box (a paste whose answer was lost, too)
+            return str(refused) + _put_back(where, chat, before)
+        except Exception as error:  # noqa: BLE001 - likewise: they come out before the fault is told
+            _unreadable("sending", error)
+            return (f"Cursor's accessibility bus failed before the words were sent ({type(error).__name__})"
+                    + _put_back(where, chat, before))
+        try:
+            if not _press(send, SEND):
+                return NO_SEND + _put_back(where, chat, before)
+        except Exception as error:  # noqa: BLE001 - the press may have reached Cursor all the same: the box tells
+            _unreadable("pressing Send", error)
+        # Send is pressed: from here the box is put back only when it is seen to hold the words still
+        took = _taken(where, chat, box, before + words)
+    finally:
+        if interrupt:
+            _interrupting(chat, False)
     if took:
         return ""
     if took is None:
@@ -462,8 +491,8 @@ def send(where: str, chat: str, message: str, urgent: bool = False) -> str:
     """The words pasted into that chat's box by the bridge, read back here and sent with the box's own Send
     button: "" when Cursor took them, else why not. The box is then put back as it was (as plain text, and with a
     lone space where it was empty), or the reason says its words may still be there. The chat must already be
-    open in its window (the bridge's open_chat). urgent: a working chat is stopped first, and what Cursor then
-    puts back in the box of the stopped turn goes out in front of the words, as any draft does. Afterwards
+    open in its window (the bridge's open_chat). urgent: "send now", a working chat's turn is stopped by the
+    send itself (Cursor's own "stop and send"), where a plain send waits its turn as Cursor is set to. Afterwards
     Cursor's focus is given back to where it was (see _give_back_focus). Never raises: a delivery that fails
     says why."""
     if not CHAT_ID.fullmatch(chat):
@@ -487,8 +516,8 @@ def _name_box(where: str) -> Any:
     window = _window(where)
     if window is None:
         return None
-    named = _under(window, lambda node: node.get_role_name() == "entry"
-                   and node.get_attributes().get("placeholder") == NAME_BOX and _focused(node), DEEPEST)
+    named = [node for node in _on_page(window, entry=True, focused=True)
+             if node.get_attributes().get("placeholder") == NAME_BOX]
     return named[0] if len(named) == 1 else None
 
 

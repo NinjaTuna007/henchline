@@ -30,9 +30,9 @@ Reload Window** (Ctrl+Shift+P) yourself, once the agents in its terminals are do
 - Each Cursor window runs the extension, which listens on a private socket in `~/.local/state/ptt/cursor-bridge/`
   (folder 0700, socket 0600) and accepts a few requests about one chat by its id: open it (Cursor's
   `composer.openComposer`), focus its input box, paste words into that box, open Cursor's name box for it (and paste
-  into, accept or close that box), stop it, and set its model (below). It never sends what it pasted, and no other
-  command runs (text otherwise goes only to an agent in one of its terminals, or as one command line an agent on
-  this computer asks for, below).
+  into, accept or close that box), have a send interrupt a working turn (below), stop it, and set its model (below).
+  It never sends what it pasted, and no other command runs (text otherwise goes only to an agent in one of its
+  terminals, or as one command line an agent on this computer asks for, below).
 - Cursor says yes to any id, so Henchline picks the window itself: the one whose workspace folder is the project
   holding that chat's transcript (`~/.cursor/projects/<project>/agent-transcripts/<id>`). No such window, or two:
   nothing is typed, and the phone says why.
@@ -44,11 +44,15 @@ Reload Window** (Ctrl+Shift+P) yourself, once the agents in its terminals are do
   the box is put back as it was (as plain text; an empty box is left holding one space), or the phone says the words
   may still be in it. A message for a chat that is working is sent the same way, and Cursor then does with it what
   its own setting for new messages says (queues it behind the turn, or steers the turn with it). "Send now" from the
-  phone first stops the chat if it is working; what Cursor then puts back in the box of the stopped turn goes out in
-  front, like any draft. Focus inside Cursor moves to that chat's box for those seconds and is then given back to
-  the editor, terminal, other chat or text field that had it. A place that isn't a text field (a file in the
-  explorer, a preview or other embedded page) can't be given focus without clicking it, so focus then stays in the
-  chat's box.
+  phone interrupts a working chat at once: for the moment of the send the bridge sets Cursor's own setting for new
+  messages (`cursor.composer.queueMessageDefaultBehavior`) to `stop-and-send`, so the same Send button stops the
+  turn and sends, and then puts your own value back (also by itself after ten seconds, and when a window was
+  reloaded in between). Cursor has no command for this, and its own "Send Now" button for a queued message shows
+  only under the mouse. For that second the setting holds for the whole Cursor: a message you send by hand in
+  another chat just then interrupts too. Focus inside Cursor moves to that chat's box for those seconds and is then
+  given back to the editor, terminal, other chat or text field that had it. A place that isn't a text field (a file
+  in the explorer, a preview or other embedded page) can't be given focus without clicking it, so focus then stays
+  in the chat's box.
 - Cursor shows its page on the accessibility bus only when started with `"force-renderer-accessibility": true` in
   `~/.cursor/argv.json`, and then takes a screen reader to be attached unless `"editor.accessibilitySupport"` is
   `"off"` in its settings. `./install.sh agents` adds both lines (marked `// Henchline`; a value you set yourself is
@@ -56,7 +60,9 @@ Reload Window** (Ctrl+Shift+P) yourself, once the agents in its terminals are do
   and `gir1.2-atspi-2.0`. Keeping its page on the bus costs Cursor some work on every change to its window. If you
   use a screen reader with Cursor, set `"editor.accessibilitySupport": "on"` yourself (before or after installing):
   the installer's `"off"` would otherwise turn Cursor's own screen-reader mode off. The bus is the user's own
-  session bus: whatever runs as you can already read and press what is on your screen through it.
+  session bus: whatever runs as you can already read and press what is on your screen through it. This way in is for
+  Cursor 3.33 and later: it presses the box's buttons by the names that version gives them, and "send now" needs its
+  `stop-and-send` setting.
 - Cursor before 3.33 could also be driven through its debugging port (`--remote-debugging-port=9333`), and
   Henchline still uses the port where it answers. Release builds since 3.33 refuse that switch and exit, so
   `./install.sh agents` no longer adds it and takes it out of the launchers an earlier install changed. While

@@ -4,7 +4,8 @@
 // (cursorai.action.switchToModelSlug), {"rename", "name"} opens Cursor's name box for it (composer.renameChat).
 // Since 0.3.0, {"focus"} puts Cursor's own focus in that chat's input box (composer.focusComposer),
 // {"paste", "text"} pastes the words there through the clipboard, whose text is put back, and {"name_box"} pastes
-// a name into the open name box, accepts or closes it. Nothing here sends a chat's words:
+// a name into the open name box, accepts or closes it. Since 0.4.0, {"interrupting"} has Cursor's Send stop a
+// working turn for the moment of a "send now". Nothing here sends a chat's words:
 // Cursor sends a follow-up only from its box, so Henchline reads the box back and presses its Send button through
 // the accessibility bus (or, where Cursor still opens its debugging port, writes and sends through that).
 // Since 0.2.0, also about this window's own terminals (an agent CLI started in Cursor's terminal panel):
@@ -231,23 +232,93 @@ const PASTE_SETTLE = 300;
 
 // Clipboard pastes run one after another: two would paste each other's words
 let pasting = Promise.resolve();
-function pasted(text) {
-  const next = pasting.then(() => pasteNow(text), () => pasteNow(text));
-  pasting = next.then(() => {}, () => {});
-  return next;
-}
 
 // The words pasted where Cursor's focus is, and the clipboard's own text put back (a copied picture or file is
-// not text and is lost: an extension can read and write the clipboard's text only)
-async function pasteNow(text) {
-  const mine = await vscode.env.clipboard.readText();
-  await vscode.env.clipboard.writeText(text);
-  try {
-    await vscode.commands.executeCommand("editor.action.clipboardPasteAction");
-    await pause(PASTE_SETTLE);
-  } finally {
-    await vscode.env.clipboard.writeText(mine);
+// not text and is lost: an extension can read and write the clipboard's text only). Answered once Cursor has the
+// paste command; the clipboard is put back PASTE_SETTLE later, and the next paste waits for that
+function pasted(text) {
+  let asked;
+  const sent = new Promise((resolve, reject) => { asked = { resolve, reject }; });
+  const whole = async () => {
+    let mine;  // the clipboard's own text, once read: only then is there something to put back
+    try {
+      mine = await vscode.env.clipboard.readText();
+      await vscode.env.clipboard.writeText(text);
+      await vscode.commands.executeCommand("editor.action.clipboardPasteAction");
+      asked.resolve();
+      await pause(PASTE_SETTLE);
+    } catch (e) {
+      asked.reject(e);  // (after the paste was answered this does nothing)
+    } finally {
+      if (mine !== undefined) await vscode.env.clipboard.writeText(mine);
+    }
+  };
+  pasting = pasting.then(whole, whole).then(() => {}, () => {});
+  return sent;
+}
+
+// {"interrupting": true}: until {"interrupting": false}, a message sent in this Cursor stops the turn its chat is
+// working on and goes out at once: Cursor's own setting for new messages, set to "stop-and-send" at the user's
+// level, with the user's own value remembered. Cursor has no command for "send now", and the button for it shows
+// only under the mouse; its Send button does what this setting says. The user's value is put back when asked,
+// by itself after INTERRUPTING_MOST (Henchline asks within a second or two), and when a bridge starts and finds
+// it still remembered (its window was reloaded in between)
+const NEW_MESSAGES = "cursor.composer.queueMessageDefaultBehavior";
+const INTERRUPTS = "stop-and-send";
+const INTERRUPTING_MOST = 10000;  // ms
+const REMEMBERED = "henchline.newMessagesBefore";  // {own: the user's value, or null for none set}
+let memory = null;  // the extension's own storage, across windows and restarts
+let givingUp = null;
+
+async function interrupting(on) {
+  const settings = vscode.workspace.getConfiguration();
+  const now = settings.inspect(NEW_MESSAGES) || {};
+  const again = () => {
+    givingUp = setTimeout(() => { interrupting(false).then(undefined, () => {}); }, INTERRUPTING_MOST);
+  };
+  if (!on) {
+    clearTimeout(givingUp);
+    const before = memory.get(REMEMBERED);
+    if (before) {
+      try {
+        await settings.update(NEW_MESSAGES, before.own === null ? undefined : before.own,
+                              vscode.ConfigurationTarget.Global);
+      } catch (e) {
+        // (settings.json open with unsaved edits, say.) The value stays remembered and is tried again, here
+        // after INTERRUPTING_MOST and by the next bridge to start
+        again();
+        throw e;
+      }
+      await memory.update(REMEMBERED, undefined);
+    }
+    return { ok: true };
   }
+  if (now.defaultValue === undefined) {
+    return { ok: false, why: "this Cursor has no stop-and-send for new messages" };  // before 3.25 or so
+  }
+  const here = now.workspaceFolderValue !== undefined ? now.workspaceFolderValue : now.workspaceValue;
+  if (here !== undefined && here !== INTERRUPTS) {
+    // The user's level, which is all that is written here, wouldn't be what Cursor goes by in this window
+    return { ok: false, why: "this workspace's own settings say what a new message does" };
+  }
+  if (now.globalValue === INTERRUPTS && !memory.get(REMEMBERED)) {
+    // Already so: the user's own choice, or another window's bridge mid-send whose note hasn't reached this
+    // one. Nothing to write and nothing to remember: remembering it would make it the value to put back
+    return { ok: true };
+  }
+  const mine = !memory.get(REMEMBERED);
+  if (mine) await memory.update(REMEMBERED, { own: now.globalValue === undefined ? null : now.globalValue });
+  try {
+    await settings.update(NEW_MESSAGES, INTERRUPTS, vscode.ConfigurationTarget.Global);
+  } catch (e) {
+    // Nothing was changed, so nothing is to be put back later (a value left remembered would one day be
+    // written over whatever the user has set since)
+    if (mine) await memory.update(REMEMBERED, undefined);
+    throw e;
+  }
+  clearTimeout(givingUp);
+  again();
+  return { ok: true };
 }
 
 // {"paste": chat, "text"}: focus goes to that chat's box in the same breath as the paste, so the words can't land
@@ -319,6 +390,8 @@ async function writeTerminal(kind, check) {
 }
 
 function activate(context) {
+  memory = context.globalState;
+  interrupting(false).then(undefined, () => {});  // a value left set by a window that was reloaded mid-send
   fs.mkdirSync(DIR, { recursive: true, mode: 0o700 });
   const base = path.join(DIR, String(process.pid));
   const sock = base + ".sock";
@@ -387,6 +460,10 @@ function activate(context) {
           const config = { modelId: String(asked.config.modelId), params: Array.isArray(asked.config.params) ? asked.config.params : [] };
           await vscode.commands.executeCommand("cursorai.action.switchToModelSlug", { modelIdWithParams: JSON.stringify(config) });
           conn.end(JSON.stringify({ ok: true }) + "\n");
+          return;
+        }
+        if (typeof asked.interrupting === "boolean") {
+          conn.end(JSON.stringify(await interrupting(asked.interrupting)) + "\n");
           return;
         }
         if (typeof asked.focus === "string" && CHAT_ID.test(asked.focus)) {
