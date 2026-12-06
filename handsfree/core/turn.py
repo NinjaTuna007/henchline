@@ -27,7 +27,11 @@ from voice.speech import nemotron, whisper
 from voice.state import (BY_HANDSFREE, CALL_PUSH, HANDSFREE_LOG, HANDSFREE_WAV, Phase, gap_since, in_call, log,
                          note_laptop_heard, phone_listens, phone_took_ears_since, ptt_busy, release_phase, set_phase, set_target)
 
-BUDS_LEAVING = 1.0  # seconds: buds that disconnect this soon before a tap turn starts, or during it, drop it
+BUDS_LEAVING = 1.0  # seconds: buds that disconnect this soon before a tap, or any time after it, were leaving
+# Seconds the buds must stay connected after a tap's key before its words are sent. Buds taken off the ears or put in
+# their case send the same pause key as a tap, and only disconnect 3 to 6 s later (nine times in the log, read to the
+# second): the longest, a second for that rounding, and a second to spare.
+BUDS_STAY_S = 8.0
 PROBE_GRACE = 1.5  # seconds a tap's turn waits, once recorded, for the phone to say whether it is on a call
 WAIT_FOR_WORDS = 5.0  # after the wake word, seconds to start talking before it gives up
 CHIME_GRACE = 1.2  # the listening chime is loud in the mic; it must not count as them starting, then the pause close the turn
@@ -96,6 +100,12 @@ def without_clip_lead(text: str, clip_text: str) -> str:
     return text[tokens[lead].start():]
 
 
+def buds_left(gone_at: float, tapped_at: float) -> bool:
+    """Whether the earbuds disconnected (`gone_at`) just before the key at `tapped_at` or any time since: the key
+    was then the buds leaving, not a finger. Both are time.monotonic(); 0.0 for buds that never disconnected."""
+    return gone_at > tapped_at - BUDS_LEAVING
+
+
 class Turn:
     # Seconds the frame just read lags its playing on the null sink (the listener's behind(): never less than the
     # true lag); None: no lag known (taken as none)
@@ -124,6 +134,7 @@ class Turn:
 
     def take(self, frames: list[np.ndarray], floor: float, heard: Heard) -> float | None:
         """One turn, end to end; returns seconds to keep listening (0: the default), None if no words."""
+        tapped_at = self.tapped.tapped_at if self.tapped is not None else 0.0
         frames = self.record(frames, floor, heard)
         if frames is None:
             return None if self.dropped else 0.0
@@ -147,6 +158,10 @@ class Turn:
                 return None
             if heard is Heard.OVER_YOU and taken:  # sent as said over the clip, without our echo at its start
                 text, rich = without_clip_lead(text, taken.clip_text), without_clip_lead(rich, taken.clip_text)
+            # A short recording ends before leaving buds have disconnected, so record() cannot have seen it. Only
+            # words are held back: a recording without any sends nothing whoever pressed the key.
+            if self.tapped is not None and text.strip() and not self.buds_stayed(tapped_at):
+                return self.drop_tap()
             return self.act(text, rich, heard)
         finally:
             release_phase(BY_HANDSFREE)  # act() normally has already, before anything is sent
@@ -162,6 +177,7 @@ class Turn:
             if self.live:
                 self.live.feed(frame)
         since, quiet, peak = time.monotonic(), 0, -120.0
+        tapped_at = self.tapped.tapped_at if self.tapped is not None else 0.0
         began = self.played_at() - len(frames) / PER_SECOND  # for the phone's takeover: from the pre-roll on
         started = heard is not Heard.WOKE  # after "hey Claude" people pause for the chime
         calling = in_call()
@@ -187,16 +203,10 @@ class Turn:
                     self.live.cancel()
                     self.live = None
                 return None  # it delivers these words; ours would arrive twice
-            if self.tapped is not None and self.tapped.gone_at > since - BUDS_LEAVING:
+            if self.tapped is not None and buds_left(self.tapped.gone_at, tapped_at):
                 # Earbuds send a pause as they come off the ears or go into the case, and disconnect
-                # seconds later (2026-11-23: 4-5 s). A tap whose buds then leave was not a tap.
-                log(HANDSFREE_LOG, "earbuds disconnected right after the tap: dropped the recording")
-                if self.live:
-                    self.live.cancel()
-                    self.live = None
-                self.dropped = True
-                release_phase(BY_HANDSFREE)  # take() releases only a turn it transcribes; talkback must not hold on
-                return None
+                # seconds later. A tap whose buds then leave was not a tap.
+                return self.drop_tap()
             if self.probe is not None and self.probe.answer == ON_CALL:  # stop recording their call at once
                 return self.phone_on_call()
             if calling and len(frames) % GAP_CHECK == 0 and phone_listens(calling):
@@ -284,6 +294,25 @@ class Turn:
         if self.live:
             self.live.cancel()
             self.live = None
+        release_phase(BY_HANDSFREE)  # take() releases only a turn it transcribes; talkback must not hold on
+        return None
+
+    def buds_stayed(self, tapped_at: float) -> bool:
+        """Wait until BUDS_STAY_S after the tap's key (time.monotonic()); False as soon as the buds disconnect.
+        Nothing to wait for when the recording already ran that long."""
+        until = tapped_at + BUDS_STAY_S
+        while time.monotonic() < until and not buds_left(self.tapped.gone_at, tapped_at):
+            if self.stop.wait(0.05):  # hands-free is closing: no longer worth the wait
+                break
+        return not buds_left(self.tapped.gone_at, tapped_at)
+
+    def drop_tap(self) -> None:
+        """The tap's key was the buds leaving: nothing of the turn is sent or kept, and no window stays open."""
+        log(HANDSFREE_LOG, "earbuds disconnected right after the tap: dropped the recording")
+        if self.live:
+            self.live.cancel()
+            self.live = None
+        self.dropped = True
         release_phase(BY_HANDSFREE)  # take() releases only a turn it transcribes; talkback must not hold on
         return None
 

@@ -428,6 +428,7 @@ class EarbudButton(threading.Thread):
         super().__init__(daemon=True)
         self.stop, self.tap = stop, threading.Event()
         self.gone_at = 0.0  # when buds last disconnected (monotonic)
+        self.tapped_at = 0.0  # when the key that last set `tap` came (monotonic)
 
     def run(self) -> None:
         from evdev import InputDevice, ecodes, list_devices
@@ -460,7 +461,7 @@ class EarbudButton(threading.Thread):
                         name = name[0] if isinstance(name, list) else name  # a code with aliases names a list
                         now = time.monotonic()
                         if name in self.TAP and now - last > self.DEBOUNCE and now - joined > self.SETTLE:
-                            last = now
+                            last = self.tapped_at = now
                             self.tap.set()
                             log(HANDSFREE_LOG, f"earbud {name}")
                         else:
