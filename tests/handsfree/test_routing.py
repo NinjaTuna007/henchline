@@ -184,7 +184,7 @@ class Discovery(unittest.TestCase):
                 mock.patch.object(routing, "log"))
 
     def test_claudes_live_record_names_a_continued_chat(self):
-        process = mock.Mock(agent="claude", folder=Path("/work/serial_ping_pkg"))
+        process = mock.Mock(agent="claude", folder=Path("/work/driver_pkg"))
         with mock.patch.object(routing, "process", return_value=process), \
                 mock.patch.object(routing, "started", return_value=55), \
                 mock.patch("voice.resume.claude_record", return_value=self.CHAT):
@@ -195,8 +195,8 @@ class Discovery(unittest.TestCase):
 
     def test_a_tabless_known_chat_is_reattached_to_its_live_terminal(self):
         session = "claude-" + self.CHAT
-        routing.Speaker(session, "claude", "serial_ping_pkg", at=1).save(self.speakers / f"{session}.json")
-        live = routing.Speaker(session, "claude", "serial_ping_pkg", self.tab, pid=44, born=55)
+        routing.Speaker(session, "claude", "driver_pkg", at=1).save(self.speakers / f"{session}.json")
+        live = routing.Speaker(session, "claude", "driver_pkg", self.tab, pid=44, born=55)
         patches = self.discovered(live)
         with patches[0], patches[1], patches[2], patches[3]:
             self.assertEqual(routing.discover_all(), 0)
@@ -207,8 +207,8 @@ class Discovery(unittest.TestCase):
     def test_an_older_chat_in_the_folder_does_not_hide_the_live_chat(self):
         old = "claude-" + self.OTHER
         new = "claude-" + self.CHAT
-        routing.Speaker(old, "claude", "serial_ping_pkg", at=1).save(self.speakers / f"{old}.json")
-        live = routing.Speaker(new, "claude", "serial_ping_pkg", self.tab, pid=44, born=55)
+        routing.Speaker(old, "claude", "driver_pkg", at=1).save(self.speakers / f"{old}.json")
+        live = routing.Speaker(new, "claude", "driver_pkg", self.tab, pid=44, born=55)
         patches = self.discovered(live)
         with patches[0], patches[1], patches[2], patches[3]:
             self.assertEqual(routing.discover_all(), 1)
@@ -216,11 +216,11 @@ class Discovery(unittest.TestCase):
         self.assertEqual(routing.Speaker.load(self.speakers / f"{new}.json").tab, self.tab)
 
     def test_a_folder_placeholder_in_the_tab_is_replaced_by_the_live_chat(self):
-        placeholder = "claude-_work_serial_ping_pkg"
+        placeholder = "claude-_work_driver_pkg"
         session = "claude-" + self.CHAT
-        routing.Speaker(placeholder, "claude", "serial_ping_pkg", self.tab).save(
+        routing.Speaker(placeholder, "claude", "driver_pkg", self.tab).save(
             self.speakers / f"{placeholder}.json")
-        live = routing.Speaker(session, "claude", "serial_ping_pkg", self.tab, pid=44, born=55)
+        live = routing.Speaker(session, "claude", "driver_pkg", self.tab, pid=44, born=55)
         patches = self.discovered(live)
         with patches[0], patches[1], patches[2], patches[3]:
             self.assertEqual(routing.discover_all(), 1)
@@ -229,9 +229,9 @@ class Discovery(unittest.TestCase):
 
     def test_two_live_copies_of_one_chat_are_not_picked_between(self):
         session = "claude-" + self.CHAT
-        routing.Speaker(session, "claude", "serial_ping_pkg", at=1).save(self.speakers / f"{session}.json")
-        one = routing.Speaker(session, "claude", "serial_ping_pkg", self.tab, pid=44, born=55)
-        two = routing.Speaker(session, "claude", "serial_ping_pkg", Tab("tmux", "%8"), pid=66, born=77)
+        routing.Speaker(session, "claude", "driver_pkg", at=1).save(self.speakers / f"{session}.json")
+        one = routing.Speaker(session, "claude", "driver_pkg", self.tab, pid=44, born=55)
+        two = routing.Speaker(session, "claude", "driver_pkg", Tab("tmux", "%8"), pid=66, born=77)
         patches = self.discovered(one, two)
         with patches[0], patches[1], patches[2], patches[3]:
             self.assertEqual(routing.discover_all(), 0)
@@ -525,15 +525,15 @@ class Refusals(unittest.TestCase):
             said.assert_not_called()
 
     def test_a_cursor_window_key_is_not_typed_into_whichever_composer_is_focused(self):
-        # Phone chat cursor-_owtt_Workspace_ has no composer id; typing the window would dump into the focused
-        # chat and the reply would come back under that chat's id (2026-12-02).
+        # Phone chat cursor-_robot_Workspace_ has no composer id; typing the window would dump into the focused
+        # chat and the reply would come back under that chat's id.
         from voice.delivery import Refusal
         from voice.state import Speaker
-        window = Speaker("cursor-_owtt_Workspace_", "cursor", "owtt (Workspace)")
+        window = Speaker("cursor-_robot_Workspace_", "cursor", "robot (Workspace)")
         with mock.patch.object(routing, "place", return_value=""), \
                 mock.patch.object(routing, "say") as said, \
                 mock.patch.object(routing.subprocess, "run") as typed:
-            got = routing.deliver_words("Status?", routing.Heard.TEXTED, to=window)
+            got = routing.deliver_words("How far along?", routing.Heard.TEXTED, to=window)
         self.assertFalse(got)
         self.assertIs(got.refusal, Refusal.CURSOR_CHAT_NOT_OPENED)
         self.assertIn("Cursor window", got.why)

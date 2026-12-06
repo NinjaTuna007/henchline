@@ -527,7 +527,7 @@ class Speaker:
             in_tab = bool(self.tab) and other.tab == self.tab
             # In the Cursor editor, a window's record found before any of its chats spoke goes; another chat in that
             # window, with its own chat id, is another agent and stays. The phone follows the real chat: without
-            # renamed(), Status? stayed under the window key and the reply landed in the composer chat (2026-12-02).
+            # renamed(), a text sent to the window's key stays there while the reply lands in the composer chat.
             in_editor = (not self.tab and not other.tab and CHAT_KEY.search(self.session)
                          and not CHAT_KEY.search(other.session)
                          and (other.where == self.where or self._window_holds(other.where)))

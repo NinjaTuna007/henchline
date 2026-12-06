@@ -1,5 +1,6 @@
 """Grok over ACP: requests are answered, a dead process stops taking prompts, a bare grok is not the driver."""
 
+import contextlib
 import json
 import os
 import queue
@@ -61,17 +62,26 @@ for line in sys.stdin:
 
 
 class Protocol(unittest.TestCase):
-    def _client(self, script: str) -> tuple[subprocess.Popen, grok_acp.AcpClient]:
-        proc = subprocess.Popen(["python3", "-c", script], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
-        client = grok_acp.AcpClient(proc)
+    def _process(self, script: str, piped: bool = True) -> subprocess.Popen:
+        """A python child running `script`, ended and reaped with its pipes closed when the test is over."""
+        pipe = subprocess.PIPE if piped else None
+        proc = subprocess.Popen(["python3", "-c", script], stdin=pipe, stdout=pipe, text=True)
 
         def stop() -> None:
             if proc.poll() is None:
                 proc.kill()
             proc.wait(timeout=2)
+            for stream in (proc.stdin, proc.stdout):
+                if stream:
+                    with contextlib.suppress(BrokenPipeError):  # words still buffered for a child that is gone
+                        stream.close()
 
         self.addCleanup(stop)
-        return proc, client
+        return proc
+
+    def _client(self, script: str) -> tuple[subprocess.Popen, grok_acp.AcpClient]:
+        proc = self._process(script)
+        return proc, grok_acp.AcpClient(proc)
 
     def test_an_fs_request_is_an_error_and_only_an_allow_is_accepted(self):
         _proc, client = self._client(FAKE)
@@ -123,17 +133,14 @@ class Protocol(unittest.TestCase):
             self.assertNotIn("didn't answer in time", why)
 
     def test_the_driver_script_is_grok_and_a_bare_grok_is_not(self):
-        self.assertEqual(Process(1, ["python3", "/home/shekharu/henchline/voice/grok_acp.py"]).agent, "grok")
-        self.assertEqual(Process(1, ["/home/shekharu/.local/bin/grok", "agent"]).agent, "")
-        self.assertEqual(Process(1, ["/home/shekharu/.grok/bin/agent-host", "agent"]).agent, "")
-        self.assertEqual(Process(1, ["/home/shekharu/.grok/bin/agent-host"]).agent, "cursor")
-        self.assertEqual(Process(1, ["/home/shekharu/.local/bin/cursor-agent", "--force"]).agent, "cursor")
+        self.assertEqual(Process(1, ["python3", "/home/u/henchline/voice/grok_acp.py"]).agent, "grok")
+        self.assertEqual(Process(1, ["/home/u/.local/bin/grok", "agent"]).agent, "")
+        self.assertEqual(Process(1, ["/home/u/.grok/bin/agent-host", "agent"]).agent, "")
+        self.assertEqual(Process(1, ["/home/u/.grok/bin/agent-host"]).agent, "cursor")
+        self.assertEqual(Process(1, ["/home/u/.local/bin/cursor-agent", "--force"]).agent, "cursor")
 
     def test_allow_once_is_chosen_ahead_of_allow_always(self):
-        proc = subprocess.Popen(["python3", "-c", "import sys; sys.stdin.read()"],
-                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
-        client = grok_acp.AcpClient(proc)
-        self.addCleanup(proc.kill)
+        _proc, client = self._client("import sys; sys.stdin.read()")
         chosen = client.answer({"id": 1, "method": "session/request_permission", "params": {"options": [
             {"optionId": "always", "kind": "allow_always"},
             {"optionId": "once", "kind": "allow_once"},
@@ -141,10 +148,8 @@ class Protocol(unittest.TestCase):
         self.assertEqual(chosen, "allow_once")
 
     def test_a_process_that_already_exited_is_not_called_a_timeout(self):
-        proc = subprocess.Popen(["python3", "-c", "import sys; sys.exit(3)"],
-                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        proc, client = self._client("import sys; sys.exit(3)")
         proc.wait(timeout=2)
-        client = grok_acp.AcpClient(proc)
         self.assertEqual(client.open("/tmp", False), "")
         self.assertEqual(client.failure, "grok exited (3)")
 
@@ -162,8 +167,7 @@ class Protocol(unittest.TestCase):
             server.bind(str(sock))
             server.listen(1)
             stopped = threading.Event()
-            grok = subprocess.Popen(["python3", "-c", "import time; time.sleep(30)"])
-            self.addCleanup(grok.kill)
+            grok = self._process("import time; time.sleep(30)", piped=False)
             with mock.patch.object(grok_acp, "STATE_DIR", root):
                 threading.Thread(target=grok_acp._listen, args=(server, prompts, stopped, grok), daemon=True).start()
                 grok_acp.record_pane_socket("%9", sock)

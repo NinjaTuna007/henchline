@@ -32,10 +32,10 @@ class AgentWhere(unittest.TestCase):
         env = {"CURSOR_CONVERSATION_ID": chat}
         with patch.dict(os.environ, env, clear=False), \
                 patch.object(agents, "in_cursor_sandbox", return_value=True), \
-                patch.object(cursor_bridge, "workspace_of", return_value="owtt (Workspace)"), \
-                patch.object(agents, "agent_folder", return_value=Path("/x/serial_ping_pkg")):
+                patch.object(cursor_bridge, "workspace_of", return_value="robot (Workspace)"), \
+                patch.object(agents, "agent_folder", return_value=Path("/x/driver_pkg")):
             os.environ.pop("CURSOR_WORKSPACE_LABEL", None)
-            self.assertEqual(agents.agent_where(), "owtt (Workspace)")
+            self.assertEqual(agents.agent_where(), "robot (Workspace)")
 
 
 class DeadWindow(unittest.TestCase):

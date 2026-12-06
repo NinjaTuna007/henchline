@@ -1059,8 +1059,8 @@ def deliver_words(text: str, heard: Heard, to: Speaker | None = None, urgent: bo
         # Without the port: that chat to the front, then keys into the raised window (needs the screen unlocked)
         if not chat:
             # A window/folder key has no composer id. Typing into the window lands in whichever chat is focused,
-            # and that chat's handsfree text comes back under its own id (Status? stayed in owtt, reply in the
-            # serial_ping_pkg chat, 2026-12-02).
+            # and that chat's handsfree text comes back under its own id: the question would stay in the
+            # window's phone chat and the answer arrive in another.
             log(HANDSFREE_LOG, f"Cursor session {speaker.session[:48]} has no chat id: nothing typed into the window")
             return refuse(Refusal.CURSOR_CHAT_NOT_OPENED,
                           "That phone chat is the Cursor window, not one composer chat. "

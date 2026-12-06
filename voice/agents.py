@@ -133,8 +133,8 @@ def agent_where() -> str:
     if label:
         return label
     # Sandbox tool calls sometimes omit the label; without it the speaker is named by the git folder
-    # (serial_ping_pkg) while discover names the window (owtt (Workspace)), so the window placeholder never
-    # folds into the real chat and phone replies split (2026-12-02).
+    # ("driver_pkg") while discover names the window ("robot (Workspace)"), so the window placeholder never
+    # folds into the real chat and the phone's replies land in two chats.
     if in_cursor_sandbox():
         chat = os.environ.get("CURSOR_CONVERSATION_ID") or ""
         if chat:

@@ -121,33 +121,33 @@ class FoundThenHeard(unittest.TestCase):
 
     def test_a_cursor_window_placeholder_follows_the_composer_chat(self):
         # Discover names the window; the composer texts under its chat id. Same where: phone moves with it.
-        state.Speaker("cursor-_owtt_Workspace_", "cursor", "owtt (Workspace)").save(
-            state.SPEAKERS / "cursor-_owtt_Workspace_.json")
-        heard = state.Speaker("cursor-412a70d3-1045-4d95-93db-1c1ab77e8272", "cursor", "owtt (Workspace)")
+        state.Speaker("cursor-_robot_Workspace_", "cursor", "robot (Workspace)").save(
+            state.SPEAKERS / "cursor-_robot_Workspace_.json")
+        heard = state.Speaker("cursor-412a70d3-1045-4d95-93db-1c1ab77e8272", "cursor", "robot (Workspace)")
         heard.save(state.SPEAKERS / "cursor-412a70d3-1045-4d95-93db-1c1ab77e8272.json")
         heard.replaces_found()
         self.assertEqual(sorted(p.stem for p in state.SPEAKERS.glob("*.json")),
                          ["cursor-412a70d3-1045-4d95-93db-1c1ab77e8272"])
         self.assertEqual(state.read_json(state.RENAMED),
-                         {"cursor-_owtt_Workspace_": "cursor-412a70d3-1045-4d95-93db-1c1ab77e8272"})
+                         {"cursor-_robot_Workspace_": "cursor-412a70d3-1045-4d95-93db-1c1ab77e8272"})
 
     def test_a_cursor_window_placeholder_follows_when_the_bridge_ties_the_folder_to_that_window(self):
         # Where diverged (folder name vs multi-root window label): bridge says the chat lives in that window.
-        state.Speaker("cursor-_owtt_Workspace_", "cursor", "owtt (Workspace)").save(
-            state.SPEAKERS / "cursor-_owtt_Workspace_.json")
-        heard = state.Speaker("cursor-412a70d3-1045-4d95-93db-1c1ab77e8272", "cursor", "serial_ping_pkg")
+        state.Speaker("cursor-_robot_Workspace_", "cursor", "robot (Workspace)").save(
+            state.SPEAKERS / "cursor-_robot_Workspace_.json")
+        heard = state.Speaker("cursor-412a70d3-1045-4d95-93db-1c1ab77e8272", "cursor", "driver_pkg")
         heard.save(state.SPEAKERS / "cursor-412a70d3-1045-4d95-93db-1c1ab77e8272.json")
-        with mock.patch("voice.desktop.cursor_bridge.workspace_of", return_value="owtt (Workspace)"):
+        with mock.patch("voice.desktop.cursor_bridge.workspace_of", return_value="robot (Workspace)"):
             heard.replaces_found()
         self.assertEqual(sorted(p.stem for p in state.SPEAKERS.glob("*.json")),
                          ["cursor-412a70d3-1045-4d95-93db-1c1ab77e8272"])
         self.assertEqual(state.read_json(state.RENAMED),
-                         {"cursor-_owtt_Workspace_": "cursor-412a70d3-1045-4d95-93db-1c1ab77e8272"})
+                         {"cursor-_robot_Workspace_": "cursor-412a70d3-1045-4d95-93db-1c1ab77e8272"})
 
     def test_another_composer_chat_in_the_same_window_stays(self):
         other = "cursor-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
-        state.Speaker(other, "cursor", "owtt (Workspace)").save(state.SPEAKERS / f"{other}.json")
-        heard = state.Speaker("cursor-412a70d3-1045-4d95-93db-1c1ab77e8272", "cursor", "owtt (Workspace)")
+        state.Speaker(other, "cursor", "robot (Workspace)").save(state.SPEAKERS / f"{other}.json")
+        heard = state.Speaker("cursor-412a70d3-1045-4d95-93db-1c1ab77e8272", "cursor", "robot (Workspace)")
         heard.save(state.SPEAKERS / "cursor-412a70d3-1045-4d95-93db-1c1ab77e8272.json")
         heard.replaces_found()
         self.assertTrue((state.SPEAKERS / f"{other}.json").exists())
