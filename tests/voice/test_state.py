@@ -3,6 +3,7 @@
 import json
 import os
 import stat
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -71,6 +72,19 @@ class LastLines(unittest.TestCase):
         self.assertEqual(state.last_line("cursor-abc")["text"], "four")
         self.assertFalse(state.last_line("cursor-abc")["mine"])
         self.assertIsNone(state.last_line("handsfree"))
+
+    def test_an_expired_chats_lines_go_with_the_next_line_written(self):
+        state.record_last("cursor-old", "long ago", mine=True, agent="cursor")
+        kept, leftover = state.LAST_LINES / "cursor-old.json", state.LAST_LINES / "cursor-old.lock"
+        leftover.touch()  # a per-chat lock file, as earlier versions left one
+        expired = time.time() - state.SPEAKER_MEMORY - 60
+        for path in (kept, leftover):
+            os.utime(path, (expired, expired))
+        state.record_last("cursor-abc", "now", mine=True, agent="cursor")
+        self.assertFalse(kept.exists())
+        self.assertFalse(leftover.exists())
+        self.assertEqual(state.last_line("cursor-abc")["text"], "now")
+        self.assertEqual(state.recent_lines("cursor-old"), [])
 
 
 class FoundThenHeard(unittest.TestCase):

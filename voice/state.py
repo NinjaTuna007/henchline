@@ -14,7 +14,7 @@ import os
 import re
 import subprocess
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import asdict, dataclass, field
 from enum import Enum
 from pathlib import Path
@@ -628,15 +628,30 @@ def record_last(session: str, text: str, *, mine: bool, agent: str = "") -> None
     words = text.strip()
     if not session or not words or session.startswith(f"{BY_HANDSFREE}-") or session == BY_HANDSFREE:
         return
-    LAST_LINES.mkdir(parents=True, exist_ok=True)
     path = LAST_LINES / f"{session}.json"
     who = "you" if mine else (agent.capitalize() if agent else session.split("-", 1)[0].capitalize())
-    with file_lock(LAST_LINES / f"{session}.lock"):
+    # One lock for the folder, not one per chat: the sweep below then never deletes a file another writer holds
+    with file_lock(LAST_LINES / _LAST_LINES_LOCK):
         lines = read_json(path).get("lines") if path.exists() else None
         if not isinstance(lines, list):
             lines = []
         lines.append({"from": who, "text": words, "mine": mine, "at": int(time.time() * 1000)})
         write_json(path, {"lines": lines[-LAST_LINES_KEEP:]}, private=True)
+        _prune_last_lines(time.time())
+
+
+_LAST_LINES_LOCK = ".lock"
+
+
+def _prune_last_lines(now: float) -> None:
+    """Drop the kept lines of chats whose speaker has expired: no line for SPEAKER_MEMORY, which is also how long a
+    speaker that says nothing is remembered. Called with the folder's lock held."""
+    for path in LAST_LINES.iterdir():
+        if path.name == _LAST_LINES_LOCK:
+            continue
+        with suppress(OSError):  # gone already, or not ours to remove: the next sweep tries again
+            if now - path.stat().st_mtime >= SPEAKER_MEMORY:
+                path.unlink()
 
 
 def last_line(session: str) -> dict | None:
