@@ -17,9 +17,10 @@ import subprocess
 import time
 import urllib.parse
 from pathlib import Path
+from types import ModuleType
 
 from voice.delivery import Delivery, Refusal
-from voice.desktop import cursor_cdp
+from voice.desktop import cursor_a11y, cursor_cdp
 from voice.state import STATE
 
 DIR = STATE / "cursor-bridge"
@@ -116,21 +117,51 @@ def ask_window(chat: str, request: dict) -> Delivery:
     return Delivery.refused(Refusal.from_bridge(why), why)
 
 
+def keyless_route(where: str) -> ModuleType | None:
+    """The way into a chat's own box in that window with no keys on the desktop: cursor_cdp where Cursor's
+    debugging port answers (a Cursor before 3.33 started with it), else cursor_a11y where Cursor shows its page on
+    the accessibility bus, else None (then only keys into the raised window are left). Both have send() and
+    ROUTE."""
+    if cursor_cdp.available(where):
+        return cursor_cdp
+    return cursor_a11y if cursor_a11y.available(where) else None
+
+
+def _focused_working(where: str, chat: str) -> bool | None:
+    """That chat's box focused inside Cursor and seen to hold focus, so it is Cursor's selected chat: is it
+    working? None when focus couldn't be proven. Held under cursor_cdp.FOCUS by the caller."""
+    if cursor_cdp.available(where):
+        return cursor_cdp.chat_status(where, chat) == "generating" if cursor_cdp.focus_chat(where, chat) else None
+    return cursor_a11y.focused_generating(where, chat) if cursor_a11y.available(where) else None
+
+
 def ask_selected(chat: str, request: dict) -> Delivery:
     """A request for Cursor's commands that act on its selected chat (stop, model): the chat opened, then its box
-    focused through the debugging port and seen to hold focus, so it is the selected one wherever its pane is
-    ({"focused"}); without the port, the bridge's old rule (only the last chat listed) refuses rather than act on
-    another."""
+    focused and seen to hold focus, so it is the selected one wherever its pane is ({"focused"}); where focus
+    can't be seen (no debugging port, no accessibility bus), the bridge's old rule (only the last chat listed)
+    refuses rather than act on another."""
     where = workspace_of(chat)
-    if where and cursor_cdp.available(where):
+    if where and keyless_route(where):
         with cursor_cdp.FOCUS:  # nothing else moves focus in Cursor between proving it and acting on it
-            if ask_window(chat, {"open": chat}) and cursor_cdp.focus_chat(where, chat):
+            working = _focused_working(where, chat) if ask_window(chat, {"open": chat}) else None
+            if working is not None:
                 # A stop again checked at the last moment: the chat may have finished meanwhile, and Cursor's stop
                 # on an idle chat rejects all its pending edits
-                if "stop" in request and cursor_cdp.chat_status(where, chat) != "generating":
+                if "stop" in request and not working:
                     return Delivery.refused(Refusal.NOT_WORKING)
                 return ask_window(chat, {**request, "focused": True})
     return ask_window(chat, request)
+
+
+KEYLESS = (0, 3, 0)  # the first bridge with {"focus"}, {"paste"} and {"name_box"}, which cursor_a11y needs
+
+
+def window_runs(chat: str, needed: tuple[int, ...]) -> bool:
+    """The one Cursor window that has that chat runs a bridge of at least that version."""
+    from voice.desktop.cursor_term import version
+    project = owner_of(chat)
+    windows = windows_of(project) if project else []
+    return len(windows) == 1 and version(windows[0][1]) >= needed
 
 
 def workspace_of(chat: str) -> str:
@@ -141,9 +172,11 @@ def workspace_of(chat: str) -> str:
 
 
 def working(chat: str, careful: bool = True) -> bool:
-    """Is that chat generating now? By its part of Cursor's page when the port is open (live), else by Cursor's
-    store (written a little late). Careful (before a stop, whose stop on an idle chat would reject all its pending
-    edits): the store must say so twice, a second apart; the phone's "working…" line asks without care."""
+    """Is that chat generating now? By its part of Cursor's page when the debugging port is open (live), else by
+    Cursor's store (written a little late; the accessibility bus could only say after moving Cursor's focus to
+    the chat, which a question must not do). Careful (before a stop, whose stop on an idle chat would reject all
+    its pending edits): the store must say so twice, a second apart; the phone's "working…" line asks without
+    care."""
     where = workspace_of(chat)
     status = cursor_cdp.chat_status(where, chat) if where else ""
     if status:
@@ -276,17 +309,24 @@ def open_chat(workspace: str, chat: str, strict: bool = False) -> Delivery:
 
 def rename(chat: str, name: str) -> str:
     """A Cursor editor chat renamed as from Cursor's own menu (the phone's /rename, the user's wish, 2026-11-17):
-    the bridge in its window opens Cursor's "Chat name" box for it, and the box is filled in through the debugging
-    port. "" when done, else why not."""
+    the bridge in its window opens Cursor's "Chat name" box for it, and the box is filled in and accepted by the
+    window's keyless route, which sees the box before anything is written. "" when done, else why not."""
     name = " ".join(name.split())[:120]
     if not CHAT_ID.fullmatch(chat) or not name:
         return "no name given"
-    found = next((c for c in all_chats() if c["chat"] == chat), None)
-    if not found:
+    if not any(c["chat"] == chat for c in all_chats()):
         return "Cursor doesn't have that chat"
-    why = cursor_cdp.rename(Path(found["folder"]).name, name, lambda: ask_window(chat, {"rename": chat, "name": name}))
+    where = workspace_of(chat)
+    if not where:
+        why = "not exactly one Cursor window has that chat's project open"
+    elif cursor_cdp.available(where):
+        why = cursor_cdp.rename(where, name, lambda: ask_window(chat, {"rename": chat, "name": name}))
+    elif cursor_a11y.available(where):
+        why = cursor_a11y.rename(where, chat, name)
+    else:
+        why = "I can't see Cursor's name box (its window shows no page on the accessibility bus)"
     if not why:
-        _titles.pop(chat, None)  # shown under its new name at once
+        _titles[chat] = (time.monotonic(), name)  # shown under its new name at once: Cursor's store has it later
     return why
 
 
@@ -420,8 +460,7 @@ def open_anywhere(chat: str, folder: str, wait: float = 30.0) -> bool:
         launcher = shutil.which("cursor")
         if not launcher:
             return False
-        # The port the bridge reaches chats through (the desktop launcher's own flag), in case Cursor isn't running
-        subprocess.Popen([launcher, f"--remote-debugging-port={cursor_cdp.PORT}", folder], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+        subprocess.Popen([launcher, folder], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                          stderr=subprocess.DEVNULL, start_new_session=True)
         until = time.monotonic() + wait
         while not windows_of(project_of(folder)) and time.monotonic() < until:

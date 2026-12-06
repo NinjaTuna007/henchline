@@ -32,7 +32,8 @@ make_venv() {
   # Only PyQt5 and evdev come from apt: the whole system site would bring
   # packages built for another numpy (an apt pandas crashed scikit-learn)
   mkdir -p "$venv/system"
-  for path in "$apt_dir/PyQt5" "$apt_dir/evdev" "$apt_dir"/sip.cpython-*.so; do
+  # (gi: the accessibility bus, for Cursor's chats; it needs python3-gi and gir1.2-atspi-2.0)
+  for path in "$apt_dir/PyQt5" "$apt_dir/evdev" "$apt_dir"/sip.cpython-*.so "$apt_dir/gi"; do
     if [ -e "$path" ]; then ln -sfn "$path" "$venv/system/${path##*/}"; fi
   done
   site=$(venv_python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')
@@ -253,50 +254,74 @@ PYEOF
       python3 "$root/cursor-bridge/pack.py" "$vsix" reload && cursor --install-extension "$vsix" >/dev/null 2>&1 \
         && say "Cursor: Henchline reload helper installed (loads a newer bridge when a window is idle)"
       rm -f "$vsix"
-      # Cursor's debugging port (localhost): Henchline types into an IDE chat by its id and sends it with a real
-      # Enter there, with no keys on the desktop, even with the screen locked. Cursor's own launcher, with the
-      # port added; it takes effect when Cursor next starts. While it is open, any program or user on this
-      # computer can drive Cursor through it.
-      if python3 - "$HOME/.local/share/applications" <<'PYEOF'
-import re, shlex, sys
+      # Into an IDE chat with no keys on the desktop, even with the screen locked: the bridge pastes the words
+      # into the chat's box and Henchline presses its Send button through the accessibility bus. Cursor shows its
+      # page there only when started with force-renderer-accessibility (its own argv.json key), and then takes
+      # a screen reader to be attached unless editor.accessibilitySupport says otherwise, so that is set to off
+      # where the user hasn't set it. The debugging port Henchline used before is taken out of Cursor's launchers:
+      # Cursor 3.33 and later refuse it and don't start.
+      if python3 - "$HOME/.local/share/applications" "$HOME/.cursor/argv.json" \
+        "$HOME/.config/Cursor/User/settings.json" <<'PYEOF'
+import re, sys
 from pathlib import Path
-# Every launcher of the user's that starts Cursor (a package's copy, an AppImage's own), else a copy of the
-# package's; in each, the port right after the program the Exec line runs, once
-apps = Path(sys.argv[1])
-FLAG = "--remote-debugging-port=9333"
-EXEC = re.compile(r"^(Exec=(?:env\s+(?:\S+=\S*\s+)*)?)(\"[^\"]+\"|\S+)(.*)$")
+apps, argv, settings = (Path(arg) for arg in sys.argv[1:4])
+OLD_FLAG = " --remote-debugging-port=9333"
+MARK = "  // Henchline"  # ends each line added here, so uninstalling takes out these lines and no others
 
 
 def is_cursor(text):
     return bool(re.search(r"^(Name=Cursor|StartupWMClass=Cursor)\s*$", text, re.M))
 
 
-def with_port(line):
-    found = EXEC.match(line)
-    if not found or "--remote-debugging-port" in line:
-        return line
-    head, program, rest = found.groups()
-    name = Path(shlex.split(program)[0] if program.startswith('"') else program).name.lower()
-    return f"{head}{program} {FLAG}{rest}" if "cursor" in name else line
+def has_key(text, key):
+    """That key set in the file, on a line of its own or behind a brace or comma; a commented-out one isn't."""
+    return re.search(rf'(^|[{{,])[ \t]*"{re.escape(key)}"\s*:\s*("[^"]*"|[^\s,}}]+)', text, re.M)
 
 
-mine = [f for f in sorted(apps.glob("*.desktop")) if is_cursor(f.read_text(errors="replace"))] if apps.is_dir() else []
-package = Path("/usr/share/applications/cursor.desktop")
-if not mine and package.exists():
-    apps.mkdir(parents=True, exist_ok=True)
-    (apps / "cursor.desktop").write_text(package.read_text())
-    mine = [apps / "cursor.desktop"]
-done = False
-for launcher in mine:
-    lines = launcher.read_text().splitlines()
-    edited = [with_port(line) for line in lines]
-    if edited != lines:
-        launcher.write_text("\n".join(edited) + "\n")
-    done = done or any(line.startswith("Exec=") and FLAG in line for line in edited)
-sys.exit(0 if done else 1)
+def with_key(text, key, value):
+    """A JSON-with-comments object with `"key": value` as its first entry; None when it already has that key (the
+    user's own choice stands) or isn't an object."""
+    opened = re.search(r"^\s*\{", text, re.M)
+    if has_key(text, key) or not opened:
+        return None
+    rest = text[opened.end():]
+    # A comma only when an entry follows: comments alone don't count, and a comma before } isn't JSON
+    entries = re.sub(r"/\*.*?\*/|^\s*//[^\n]*$", "", rest, flags=re.S | re.M)
+    comma = "" if entries.lstrip().startswith("}") else ","
+    line = f'\n\t"{key}": {value}{comma}{MARK}'
+    return text[:opened.end()] + line + (rest if rest.startswith("\n") else "\n" + rest)
+
+
+for launcher in sorted(apps.glob("*.desktop")) if apps.is_dir() else []:
+    text = launcher.read_text(errors="replace")
+    if is_cursor(text) and OLD_FLAG in text:
+        launcher.write_text(text.replace(OLD_FLAG, ""))
+        print(f"Cursor: debugging port taken out of {launcher.name} (Cursor 3.33 and later refuse it)")
+for path, key, value, said in (
+        (argv, "force-renderer-accessibility", "true",
+         "Cursor: shows its chats on the accessibility bus from its next start (argv.json)"),
+        (settings, "editor.accessibilitySupport", '"off"',
+         "Cursor: editor.accessibilitySupport set to off, so it doesn't take Henchline for a screen reader")):
+    text = path.read_text(errors="replace") if path.exists() else "{\n}\n"
+    edited = with_key(text, key, value)
+    if edited is not None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(edited)
+        print(said)
+    elif has_key(text, key) and has_key(text, key).group(2) != value:
+        print(f"Cursor: {path.name} already sets {key} to something else; left as it is. Henchline reaches Cursor's "
+              f"chats with the screen locked only with {key}: {value}")
 PYEOF
-      then say "Cursor: starts with its debugging port 9333 (localhost) from its next launch"
-      else say "Cursor: add --remote-debugging-port=9333 to how you start Cursor, for its chats with the screen locked"
+      then :; else say "Cursor: its launchers, argv.json or settings couldn't be read or changed"; fi
+      # The accessibility bus's bindings come from apt, linked into the venv hands-free and the call run in
+      if [ -x "$venv/bin/pip" ]; then
+        make_venv
+        if ! venv_python -c 'import gi; gi.require_version("Atspi", "2.0")' 2>/dev/null; then
+          say "Cursor: for its chats with the screen locked: sudo apt install python3-gi gir1.2-atspi-2.0,"
+          say "  then ./install.sh agents again"
+        fi
+      else
+        say "Cursor: its chats are typed into once ./install.sh handsfree (or call) is installed"
       fi
     fi
     say "Cursor: rule ~/.cursor/rules/voice.mdc, chat-focus key ctrl+alt+shift+f12"
@@ -368,11 +393,15 @@ remove_call() {
 }
 
 remove_agents() {
-  # Cursor's launchers without the debugging port again (the package's own file was never touched)
+  # Cursor's launchers without the debugging port an older Henchline added (the package's own file was never
+  # touched), and Cursor's argv.json and settings without the lines this installer added
   for launcher in "$HOME"/.local/share/applications/*.desktop; do
     if grep -q -- " --remote-debugging-port=9333" "$launcher" 2>/dev/null; then
       sed -i 's/ --remote-debugging-port=9333//' "$launcher"
     fi
+  done
+  for added in "$HOME/.cursor/argv.json" "$HOME/.config/Cursor/User/settings.json"; do
+    if grep -q -- "  // Henchline\$" "$added" 2>/dev/null; then sed -i '\|  // Henchline$|d' "$added"; fi
   done
   remove_link "$share/talkback/skill"
   remove_link "$HOME/.claude/skills/talkback"

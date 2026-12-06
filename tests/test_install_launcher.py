@@ -1,6 +1,6 @@
-"""install.sh agents adds Cursor's debugging port to every launcher of the user's that starts Cursor (a package's
-copy, an AppImage's own): right after the program, once, and to nothing else (an AppImage path once got the flag
-in its middle, 2026-11-16)."""
+"""install.sh agents takes the debugging port an older Henchline added out of Cursor's launchers (Cursor 3.33 and
+later refuse it and don't start), and has Cursor show its chats on the accessibility bus: one key in its argv.json
+and one in its settings, each added once, marked, and never over a choice of the user's."""
 
 import re
 import subprocess
@@ -10,18 +10,28 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-STEP = re.search(r"^import re, shlex, sys\n.*?(?=^PYEOF$)", (ROOT / "install.sh").read_text(), re.S | re.M).group(0)
+INSTALL = (ROOT / "install.sh").read_text()
+STEP = re.search(r"^import re, sys\nfrom pathlib import Path\napps, argv.*?(?=^PYEOF$)", INSTALL, re.S | re.M).group(0)
 FLAG = "--remote-debugging-port=9333"
+ARGV = ('// Arguments for the editor.\n{\n\t// "disable-hardware-acceleration": true,\n'
+        '\t"enable-crash-reporter": true\n}\n')
 
 
-def run(files: dict[str, str]) -> tuple[int, dict[str, str]]:
+def run(launchers: dict[str, str], argv: str | None = ARGV, settings: str | None = None) -> tuple[dict[str, str], str]:
+    """The step run on a folder of launchers, an argv.json and a settings.json (None: no such file): every file
+    afterwards by name, and what the step said."""
     with tempfile.TemporaryDirectory() as folder:
         apps = Path(folder) / "applications"
         apps.mkdir()
-        for name, text in files.items():
+        for name, text in launchers.items():
             (apps / name).write_text(text)
-        done = subprocess.run([sys.executable, "-c", STEP, str(apps)], capture_output=True, text=True)
-        return done.returncode, {f.name: f.read_text() for f in apps.iterdir()}
+        files = {"argv.json": argv, "settings.json": settings}
+        for name, text in files.items():
+            if text is not None:
+                (Path(folder) / name).write_text(text)
+        done = subprocess.run([sys.executable, "-c", STEP, str(apps), *(str(Path(folder) / n) for n in files)],
+                              capture_output=True, text=True, check=True)
+        return {f.name: f.read_text() for f in [*apps.iterdir(), *Path(folder).glob("*.json")]}, done.stdout
 
 
 def entry(exec_line: str, name: str = "Cursor") -> str:
@@ -29,36 +39,75 @@ def entry(exec_line: str, name: str = "Cursor") -> str:
 
 
 class Launchers(unittest.TestCase):
-    def test_package_copy(self):
-        code, out = run({"cursor.desktop": entry("Exec=/usr/share/cursor/cursor --classic %F")})
-        self.assertEqual(code, 0)
-        self.assertIn(f"Exec=/usr/share/cursor/cursor {FLAG} --classic %F", out["cursor.desktop"])
+    def test_the_port_an_older_install_added_is_taken_out(self):
+        out, said = run({"cursor.desktop": entry(f"Exec=/usr/share/cursor/cursor {FLAG} --classic %F")})
+        self.assertIn("Exec=/usr/share/cursor/cursor --classic %F", out["cursor.desktop"])
+        self.assertIn("cursor.desktop", said)
 
-    def test_appimage(self):
-        for program in ("/home/u/Applications/cursor.AppImage", "/opt/cursor/Cursor-1.0-x86_64.AppImage"):
-            code, out = run({"appimagekit-cursor.desktop": entry(f"Exec={program} --no-sandbox %U")})
-            self.assertEqual(code, 0)
-            self.assertIn(f"Exec={program} {FLAG} --no-sandbox %U", out["appimagekit-cursor.desktop"])
-
-    def test_quoted_and_env(self):
-        code, out = run({"a.desktop": entry('Exec=env A=1 "/home/u/My Apps/cursor.AppImage" %U')})
-        self.assertEqual(code, 0)
-        self.assertIn(f'Exec=env A=1 "/home/u/My Apps/cursor.AppImage" {FLAG} %U', out["a.desktop"])
-
-    def test_once(self):
-        first = run({"c.desktop": entry("Exec=/usr/share/cursor/cursor %F")})[1]["c.desktop"]
-        self.assertEqual(run({"c.desktop": first}), (0, {"c.desktop": first}))
+    def test_a_launcher_without_it_is_left_alone(self):
+        text = entry("Exec=/usr/share/cursor/cursor %F")
+        out, said = run({"cursor.desktop": text})
+        self.assertEqual(out["cursor.desktop"], text)
+        self.assertNotIn("cursor.desktop", said)
 
     def test_other_apps_untouched(self):
-        other = entry("Exec=/usr/bin/firefox %u", name="Firefox")
-        code, out = run({"firefox.desktop": other, "cursor.desktop": entry("Exec=/usr/share/cursor/cursor %F")})
-        self.assertEqual(out["firefox.desktop"], other)
-        self.assertEqual(code, 0)
+        other = entry(f"Exec=/usr/bin/chromium {FLAG} %u", name="Chromium")
+        self.assertEqual(run({"chromium.desktop": other})[0]["chromium.desktop"], other)
 
-    def test_cursor_launcher_running_something_else(self):
-        code, out = run({"c.desktop": entry("Exec=/usr/bin/some-wrapper %F")})
-        self.assertEqual(code, 1)
-        self.assertNotIn(FLAG, out["c.desktop"])
+
+class AccessibilityKeys(unittest.TestCase):
+    def test_both_keys_are_added_as_marked_lines(self):
+        out, _ = run({}, settings='{\n    "window.zoomLevel": 1\n}\n')
+        self.assertIn('\t"force-renderer-accessibility": true,  // Henchline\n', out["argv.json"])
+        self.assertIn('"enable-crash-reporter": true', out["argv.json"])
+        self.assertIn('\t"editor.accessibilitySupport": "off",  // Henchline\n', out["settings.json"])
+        self.assertIn('"window.zoomLevel": 1', out["settings.json"])
+
+    def test_missing_and_empty_files_get_the_key_alone(self):
+        out, _ = run({}, argv=None, settings="{}\n")
+        self.assertEqual(out["argv.json"], '{\n\t"force-renderer-accessibility": true  // Henchline\n}\n')
+        self.assertEqual(out["settings.json"], '{\n\t"editor.accessibilitySupport": "off"  // Henchline\n}\n')
+
+    def test_a_second_run_changes_nothing(self):
+        first, _ = run({}, settings="{}\n")
+        again, said = run({}, argv=first["argv.json"], settings=first["settings.json"])
+        self.assertEqual(again, first)
+        self.assertEqual(said, "")
+
+    def test_the_users_own_choice_stands_and_is_said(self):
+        mine = '{\n    "editor.accessibilitySupport": "on"\n}\n'
+        out, said = run({}, settings=mine)
+        self.assertEqual(out["settings.json"], mine)
+        self.assertIn("left as it is", said)
+
+    def test_a_commented_out_key_is_not_a_choice(self):
+        out, _ = run({}, argv='{\n\t// "force-renderer-accessibility": false,\n\t"a": 1\n}\n')
+        self.assertIn('\t"force-renderer-accessibility": true,  // Henchline\n', out["argv.json"])
+
+    def test_an_object_holding_only_comments_gets_no_trailing_comma(self):
+        out, _ = run({}, argv='{\n\t// "disable-hardware-acceleration": true\n\t/* nothing\n\tset */\n}\n')
+        self.assertIn('\t"force-renderer-accessibility": true  // Henchline\n', out["argv.json"])
+
+    def test_a_key_on_the_brace_line_or_behind_a_comma_is_the_users(self):
+        for mine in ('{"editor.accessibilitySupport": "on"}\n',
+                     '{ "a": 1, "editor.accessibilitySupport": "auto",\n}\n'):
+            out, said = run({}, settings=mine)
+            self.assertEqual(out["settings.json"], mine)
+            self.assertIn("left as it is", said)
+
+    def test_uninstalling_takes_out_exactly_the_marked_lines(self):
+        added, _ = run({}, settings='{\n    "window.zoomLevel": 1\n}\n')
+        with tempfile.TemporaryDirectory() as folder:
+            for name in ("argv.json", "settings.json"):
+                path = Path(folder) / name
+                path.write_text(added[name])
+                subprocess.run(["sed", "-i", UNMARK, str(path)], check=True)
+            self.assertEqual((Path(folder) / "argv.json").read_text(), ARGV)
+            self.assertEqual((Path(folder) / "settings.json").read_text(), '{\n    "window.zoomLevel": 1\n}\n')
+
+
+# The sed expression remove_agents runs on both files
+UNMARK = re.search(r"sed -i '(\\\|  // Henchline\$\|d)' \"\$added\"", INSTALL).group(1)
 
 
 if __name__ == "__main__":

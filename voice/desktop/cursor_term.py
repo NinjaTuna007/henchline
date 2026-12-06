@@ -837,12 +837,17 @@ def _terminals_close(window: dict) -> str:
 
 
 def _chats_busy(window: dict) -> str:
-    from voice.desktop import cursor_cdp
+    from voice.desktop import cursor_a11y, cursor_cdp
     from voice.desktop.cursor_bridge import STATE_DB, project_of
     workspace = str(window.get("workspace") or "")
+    # Live, from Cursor's page: its debugging port where it answers, else the accessibility bus (which shows only
+    # the chats on screen: one working in a tab behind is caught by its transcript and Cursor's store below)
     page = cursor_cdp.generating(workspace) if workspace else None
+    if page is None and workspace:
+        page = cursor_a11y.generating(workspace)
     if page is None:
-        return "I can't see its Cursor chats (Cursor's debugging port isn't open for it)"
+        return ("I can't see its Cursor chats (Cursor shows them neither on the accessibility bus nor on a "
+                "debugging port)")
     if page:
         return "a Cursor chat in it is working"
     folders = [f for f in window.get("folders") or [] if isinstance(f, str)]

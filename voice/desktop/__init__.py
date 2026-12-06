@@ -36,6 +36,24 @@ def typeable(text: str, raw: bool = False) -> str:
     return text.replace("\t", " ") if raw else text
 
 
+# How Cursor ends an editor window's title: "<file> - <workspace> - Cursor", and since 3.33 "… - Grok Build"
+CURSOR_TITLE_ENDS = (" - Cursor", " - Grok Build")
+
+
+def cursor_workspace(title: str) -> str:
+    """The workspace a Cursor editor window's title names (its last part before Cursor's own ending), "" for a
+    title that isn't one."""
+    for end in CURSOR_TITLE_ENDS:
+        if title.endswith(end):
+            return title.removesuffix(end).rsplit(" - ", 1)[-1]
+    return ""
+
+
+def cursor_titled(title: str, where: str) -> bool:
+    """Is that the title of a Cursor editor window on the workspace `where`?"""
+    return any(title == f"{where}{end}" or title.endswith(f" - {where}{end}") for end in CURSOR_TITLE_ENDS)
+
+
 @dataclass(frozen=True)
 class Window:
     id: str

@@ -22,7 +22,7 @@ from typing import Callable
 from voice import snaps
 from voice.delivery import Delivery, Refusal
 from voice.agents import SPOKEN_TO, identity, process, started
-from voice.desktop import Tab, current as desktop, cursor_bridge, cursor_cdp
+from voice.desktop import Tab, current as desktop, cursor_bridge, cursor_titled, cursor_workspace
 from voice.state import (AWAY, BY_HANDSFREE, CALL_CUT_IN, CALL_HANGUP, CALL_INTERRUPT, CALL_PINNED, CALL_RING_NOTE,
                          CALL_TOLD, CHAT_KEY, HANDSFREE_LOG, HEARD_FROM_SCRIPTS, INTRODUCED, LAST, LISTEN, SPEAKERS,
                          SPEAKER_MEMORY, STATE, Ears, Phase, Sent, Speaker, file_lock, in_call, last_speaker, log,
@@ -202,9 +202,9 @@ def discover(agent: str, where: str | None, tabs: list | None = None, windows: l
         _, key = identity(agent, session or str(folder))
         found.append(Speaker(key, agent, "home" if folder == Path.home() else folder.name, tab, pid=pid,
                              born=started(pid)))
-    if agent == "cursor":  # the editor: its window title ends "<workspace> - Cursor"
+    if agent == "cursor":  # the editor: its window title names its workspace
         for window in (desktop().windows("cursor") if windows is None else windows):
-            name = window.title.removesuffix(" - Cursor").rsplit(" - ", 1)[-1]
+            name = cursor_workspace(window.title)
             if name and (not where or squash(where) in squash(name) or squash(name) in squash(where)):
                 found.append(Speaker(identity("cursor", f"/{name}")[1], "cursor", name))
                 if where:
@@ -602,9 +602,9 @@ def reachable(speaker: Speaker) -> bool:
 
 
 def cursor_window(where: str) -> str:
-    """The Cursor editor window for a workspace, by its title "… - <where> - Cursor"."""
+    """The Cursor editor window for a workspace, by its title (cursor_titled knows how Cursor ends one)."""
     for window in desktop().windows("cursor"):
-        if window.title == f"{where} - Cursor" or window.title.endswith(f" - {where} - Cursor"):
+        if cursor_titled(window.title, where):
             return window.id
     return ""
 
@@ -1039,13 +1039,15 @@ def deliver_words(text: str, heard: Heard, to: Speaker | None = None, urgent: bo
         # That very chat brought to the front first, by Henchline's bridge in Cursor; without it, the window's
         # chat on screen gets the words, as before
         chat = cursor_bridge.chat_of(speaker.session)
-        if chat and cursor_cdp.available(speaker.where):
-            # Through Cursor's debugging port: that chat's box by its id, a real Enter, no keys on the desktop and
-            # no window raised, so it works with the screen locked. Never then typed with keys: no second copy.
+        route = cursor_bridge.keyless_route(speaker.where) if chat else None
+        if route:
+            # Into that chat's own box and sent there (Cursor's accessibility bus, or its debugging port where it
+            # still opens one): no keys on the desktop and no window raised, so it works with the screen locked.
+            # Never then typed with keys: no second copy.
             opened = cursor_bridge.open_chat(speaker.where, chat)
             why = opened.why or ("" if opened else "the bridge couldn't open that chat")
-            why = why or cursor_cdp.send(speaker.where, chat, message, urgent=urgent)
-            log(HANDSFREE_LOG, f"sent to cursor chat {chat[:8]} in {speaker.where} (debugging port)" if not why
+            why = why or route.send(speaker.where, chat, message, urgent=urgent)
+            log(HANDSFREE_LOG, f"sent to cursor chat {chat[:8]} in {speaker.where} ({route.ROUTE})" if not why
                 else f"Cursor chat {chat[:8]} in {speaker.where}: {why}; nothing typed with keys")
             if why:
                 return refuse(Refusal.CURSOR_REFUSED, f"Cursor didn't take that: {why}.", quiet)
@@ -1056,7 +1058,7 @@ def deliver_words(text: str, heard: Heard, to: Speaker | None = None, urgent: bo
                 introduced(speaker, heard)
                 told_on_call(speaker, heard)
             return Delivery.done()
-        # Without the port: that chat to the front, then keys into the raised window (needs the screen unlocked)
+        # Neither: that chat to the front, then keys into the raised window (needs the screen unlocked)
         if not chat:
             # A window/folder key has no composer id. Typing into the window lands in whichever chat is focused,
             # and that chat's handsfree text comes back under its own id: the question would stay in the

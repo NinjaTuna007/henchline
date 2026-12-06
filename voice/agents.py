@@ -151,10 +151,10 @@ def editor_workspace() -> str | None:
     the editor window whose workspace is that folder or one above it gets the key hands-free found it under
     ("/<workspace>", as routing.discover names a window). Several windows matching, or none: None, never a guess
     (a guess sent a text to another Cursor's chat, the user's catch, 2026-11-16). Two chats in one window share it."""
-    from voice.desktop import current as desktop  # here: the desktop imports this module
+    from voice.desktop import cursor_workspace, current as desktop  # here: the desktop imports this module
 
     try:
-        names = {w.title.removesuffix(" - Cursor").rsplit(" - ", 1)[-1] for w in desktop().windows("cursor")}
+        names = {cursor_workspace(w.title) for w in desktop().windows("cursor")}
     except Exception:  # no display (a service), or X11 refusing: unknown
         return None
     names.discard("")

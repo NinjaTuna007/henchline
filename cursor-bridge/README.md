@@ -15,7 +15,7 @@ it). Henchline reloads it itself when it needs the new one, through a second, ti
 (`reload/`, the reload helper: a first install, so it runs in open windows at once; it also lists its window's
 terminals, so the window holding one is known even under the older bridge). It reloads in the background, and only
 while nothing in that window is working and nothing could be lost: Cursor's persistent terminal sessions are on
-(read from every settings file that can set them), Cursor's debugging port shows no chat generating, no chat was
+(read from every settings file that can set them), Cursor's page shows no chat generating, no chat was
 written to in the last minute, and no agent runs in that Cursor's terminals at all, idle or not: a reload doesn't
 always keep a terminal's processes (some come back as new shells), so it could end an agent and its session. So a
 window whose terminal holds the very agent a message is for is not reloaded by itself. Unsure counts as working;
@@ -27,24 +27,41 @@ Reload Window** (Ctrl+Shift+P) yourself, once the agents in its terminals are do
 - A Cursor chat's commands run with `CURSOR_CONVERSATION_ID` (its chat id) and `CURSOR_WORKSPACE_LABEL`. Henchline
   keys the chat by the first (`cursor-<id>`) and names it by Cursor's title for it (read only from Cursor's store,
   `state.vscdb`), so several chats in one window are told apart.
-- Each Cursor window runs the extension, which listens on a private socket in
-  `~/.local/state/ptt/cursor-bridge/` (folder 0700, socket 0600) and accepts a few requests about one chat by
-  its id: open it (Cursor's `composer.openComposer`), stop it, and set its model (below). No text reaches a chat
-  through it, and no other command runs (text goes only to an agent in one of its terminals, or as one command
-  line an agent on this computer asks for, below).
+- Each Cursor window runs the extension, which listens on a private socket in `~/.local/state/ptt/cursor-bridge/`
+  (folder 0700, socket 0600) and accepts a few requests about one chat by its id: open it (Cursor's
+  `composer.openComposer`), focus its input box, paste words into that box, open Cursor's name box for it (and paste
+  into, accept or close that box), stop it, and set its model (below). It never sends what it pasted, and no other
+  command runs (text otherwise goes only to an agent in one of its terminals, or as one command line an agent on
+  this computer asks for, below).
 - Cursor says yes to any id, so Henchline picks the window itself: the one whose workspace folder is the project
   holding that chat's transcript (`~/.cursor/projects/<project>/agent-transcripts/<id>`). No such window, or two:
   nothing is typed, and the phone says why.
-- Then the words go in through Cursor's debugging port: Henchline finds that chat's input box on the page by its
-  id, puts the words in and presses Enter there. No keys on the desktop, no window raised or focused, and it
-  works with the screen locked. `./install.sh agents` adds `--remote-debugging-port=9333` to Cursor's launcher
-  (`~/.local/share/applications/cursor.desktop`); it takes effect when Cursor next starts. The port listens on
-  localhost, but while it is open any program or user on this computer can drive Cursor through it (agents
-  included, Cursor's own too). Driving Cursor is running code in it: the debugging port evaluates any JavaScript
-  in Cursor's window, which can read your files and start programs as you, with no password. So the port, and the
-  bridge that needs it, are for a computer only you log in to; on a shared machine leave the port off (remove the
-  flag from the launcher) and Henchline types into the raised window instead. Focus inside Cursor moves to the chat box for that moment and is put back.
-- Without the port (Cursor started another way), Henchline brings the window forward and types into it as before
+- Then the words go into that chat's own box, with no keys on the desktop and no window raised or focused, so it
+  works with the screen locked. The bridge focuses the chat's box by its id and pastes the words there (through the
+  clipboard, whose text it puts back; a copied picture or file is lost, and a clipboard history will show the
+  message). Henchline reads the box back through the desktop's accessibility bus (AT-SPI), and only when it holds
+  the words presses the box's own Send button. A draft of yours stays in front of them; if Cursor doesn't take them,
+  the box is put back as it was (as plain text; an empty box is left holding one space), or the phone says the words
+  may still be in it. A message for a chat that is working is sent the same way, and Cursor then does with it what
+  its own setting for new messages says (queues it behind the turn, or steers the turn with it). "Send now" from the
+  phone first stops the chat if it is working; what Cursor then puts back in the box of the stopped turn goes out in
+  front, like any draft. Focus inside Cursor moves to that chat's box for those seconds and is then given back to
+  the editor, terminal, other chat or text field that had it. A place that isn't a text field (a file in the
+  explorer, a preview or other embedded page) can't be given focus without clicking it, so focus then stays in the
+  chat's box.
+- Cursor shows its page on the accessibility bus only when started with `"force-renderer-accessibility": true` in
+  `~/.cursor/argv.json`, and then takes a screen reader to be attached unless `"editor.accessibilitySupport"` is
+  `"off"` in its settings. `./install.sh agents` adds both lines (marked `// Henchline`; a value you set yourself is
+  left alone) and they take effect when Cursor next starts; uninstalling removes them. It needs apt's `python3-gi`
+  and `gir1.2-atspi-2.0`. Keeping its page on the bus costs Cursor some work on every change to its window. If you
+  use a screen reader with Cursor, set `"editor.accessibilitySupport": "on"` yourself (before or after installing):
+  the installer's `"off"` would otherwise turn Cursor's own screen-reader mode off. The bus is the user's own
+  session bus: whatever runs as you can already read and press what is on your screen through it.
+- Cursor before 3.33 could also be driven through its debugging port (`--remote-debugging-port=9333`), and
+  Henchline still uses the port where it answers. Release builds since 3.33 refuse that switch and exit, so
+  `./install.sh agents` no longer adds it and takes it out of the launchers an earlier install changed. While
+  such a port is open, any program or user on the computer can run code in Cursor through it.
+- With neither (Cursor started another way), Henchline brings the window forward and types into it as before
   (the chat box, paste, Enter), which needs the screen unlocked.
 - The phone shows each chat's model (with its effort) from Cursor's store, and switches it with Cursor's own "Switch
   to Model Slug" (`{"model": "<chat id>", "config": {...}}`), on that chat as below. As when the
@@ -53,10 +70,14 @@ Reload Window** (Ctrl+Shift+P) yourself, once the agents in its terminals are do
   the phone says so if Cursor didn't take it.
 - The phone's stop button runs Cursor's own stop (`composer.cancelComposerStep`) on that chat, only while it is
   working (its stop on an idle chat would reject all its pending edits).
-- Stop and model switches act on Cursor's selected chat, the one last focused. With the debugging port, Henchline
-  focuses that chat's box on the page and checks it holds focus, then asks with `"focused": true`, so a chat in
-  any pane works; focus stays in that box afterwards. Without the port, only the chat Cursor lists last is
-  accepted.
+- Stop and model switches act on Cursor's selected chat, the one last focused. Henchline has the bridge focus
+  that chat's box, checks on the accessibility bus (or the debugging port) that a chat box holds focus, then asks
+  with `"focused": true`, so a chat in any pane works; focus stays in that box afterwards. Where focus can't be
+  seen, only the chat Cursor lists last is accepted.
+- The phone's `/rename` runs Cursor's own rename: the bridge opens its "Chat name" box for that chat; once
+  Henchline sees that box hold focus (on the accessibility bus, or through the debugging port), the name is pasted
+  over the old one, read back, and the box accepted. A box that doesn't take the name is closed with the name as
+  it was; one that doesn't show within five seconds gets nothing pasted (if it opens later, close it yourself).
 
 ## Agents in a Cursor terminal
 
@@ -112,11 +133,11 @@ handsfree cursor-run --shell 12345@678 "make test"             # that terminal, 
 
 ## Limits
 
-- Linux and X11, like the rest of Henchline. Without the debugging port, a locked screen can't be typed into.
+- Linux and X11, like the rest of Henchline. A locked screen can be typed into only with Cursor's page on the
+  accessibility bus (or its debugging port, in a Cursor before 3.33 you start with it yourself).
 - Cursor's internal commands and its store's layout aren't a public API: a Cursor update can change them, and then
-  the bridge refuses rather than typing into the wrong chat. The same holds for its page: the debugging-port path
-  finds a chat's box by the chat id on the page (`data-composer-id`) and checks the words are in that box before
-  pressing Enter, so a changed page means nothing is sent, and the phone says why.
+  the bridge refuses rather than typing into the wrong chat. The same holds for its page: the words must read back
+  from the chat's box before Send is pressed, so a changed page means nothing is sent, and the phone says why.
 
 ## Thought bubbles
 

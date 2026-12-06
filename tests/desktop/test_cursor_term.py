@@ -748,10 +748,23 @@ class Busy(ProcCase):
         with mock.patch("voice.desktop.cursor_cdp.generating", return_value=True):
             self.assertIn("working", cursor_term.window_busy({"pid": 1, "workspace": "a", "folders": ["/w/b"]}))
 
+    def test_with_no_debugging_port_the_accessibility_bus_shows_the_page(self):
+        self.chat("/w/e", "55555555-5555-5555-5555-555555555555", 7 * 3600)
+        self.proc.cursor(front=SHELL)
+        self.proc.add(CLAUDE, SHELL, ["sleep", "9"], tty=TTY, tpgid=SHELL, start=6000, pgrp=CLAUDE)
+        window = {"pid": 1, "workspace": "e", "folders": ["/w/e"]}
+        with mock.patch("voice.desktop.cursor_cdp.generating", return_value=None), \
+                mock.patch("voice.desktop.cursor_a11y.generating", return_value=True):
+            self.assertIn("working", cursor_term.window_busy(window))
+        with mock.patch("voice.desktop.cursor_cdp.generating", return_value=None), \
+                mock.patch("voice.desktop.cursor_a11y.generating", return_value=False):
+            self.assertEqual(cursor_term.window_busy(window), "")
+
     def test_without_the_page_or_its_chats_it_is_unsure(self):
         self.chat("/w/a", "11111111-1111-1111-1111-111111111111", 7 * 3600)
-        with mock.patch("voice.desktop.cursor_cdp.generating", return_value=None):
-            self.assertTrue(cursor_term.window_busy({"pid": 1, "workspace": "a", "folders": ["/w/a"]}))
+        with mock.patch("voice.desktop.cursor_cdp.generating", return_value=None), \
+                mock.patch("voice.desktop.cursor_a11y.generating", return_value=None):
+            self.assertIn("can't see", cursor_term.window_busy({"pid": 1, "workspace": "a", "folders": ["/w/a"]}))
         with mock.patch("voice.desktop.cursor_cdp.generating", return_value=False):
             self.assertTrue(cursor_term.window_busy({"pid": 1, "workspace": "a", "folders": ["/w/none"]}))
 

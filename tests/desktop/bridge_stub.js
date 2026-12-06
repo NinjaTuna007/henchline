@@ -17,8 +17,22 @@ const vscode = {
   window: { terminals: [terminal("bash", 300), terminal("pseudo", 301, { pty: {} }),
                         terminal("slow", 302), terminal("other", 310)] },
   workspace: { name: "ws", workspaceFolders: [] },
-  commands: { executeCommand: async () => undefined, getCommands: async () => [] },
+  commands: { executeCommand: (id, ...args) => run(id, ...args), getCommands: async () => [] },
 };
+// What Cursor would do with a command: each is noted; a paste takes the clipboard's text; `open` are the chats
+// this window has open
+const ran = [];  // [command id, first argument]
+const pastes = [];
+let clipboard = "mine";
+let open = [];
+vscode.env.clipboard = { readText: async () => clipboard, writeText: async (text) => { clipboard = text; } };
+async function run(id, argument) {
+  if (id === "composer.getOrderedSelectedComposerIds") return open;
+  ran.push(argument === undefined ? [id] : [id, argument]);
+  if (id === "editor.action.clipboardPasteAction") pastes.push(clipboard);
+  if (id === "composer.renameChat") await new Promise(() => {});  // waits in its name box, as Cursor's does
+  return undefined;
+}
 vscode.window.terminals[2].processId = new Promise(() => {});  // never resolves: skipped after a second
 
 const realResolve = Module._resolveFilename;
@@ -257,6 +271,48 @@ function ask(sock, line) {
   assert.strictEqual(await ask(sock, JSON.stringify({ run: { ...idle, text: "x".repeat(17000) } }) + "\n"), "");
   assert.deepStrictEqual(sent, []);
   proc(300, 400, 5000);
+
+  // Words for a chat's box: focus goes to that chat, the words are pasted without control characters, and the
+  // clipboard has its own text again; nothing here sends them
+  const chat = "12345678-1234-1234-1234-123456789abc";
+  open = [chat];
+  ran.length = 0;
+  said = JSON.parse(await ask(sock, JSON.stringify({ paste: chat, text: "one\r\ntwo\x1b[201~" }) + "\n"));
+  assert.deepStrictEqual(said, { ok: true });
+  assert.deepStrictEqual(ran.splice(0), [["composer.focusComposer", chat], ["editor.action.clipboardPasteAction"]]);
+  assert.deepStrictEqual(pastes.splice(0), ["one\ntwo[201~"]);
+  assert.strictEqual(clipboard, "mine");
+  said = JSON.parse(await ask(sock, JSON.stringify({ paste: chat, text: long }) + "\n"));  // may be a long line
+  assert.deepStrictEqual([said, pastes.splice(0)], [{ ok: true }, [long]]);
+  ran.length = 0;
+  assert.match(JSON.parse(await ask(sock, JSON.stringify({ paste: chat, text: "\x07" }) + "\n")).why, /no words/);
+  assert.match(JSON.parse(await ask(sock, JSON.stringify({ paste: "nope", text: "x" }) + "\n")).why, /not a chat id/);
+  assert.deepStrictEqual([ran, pastes], [[], []]);
+  // A chat this window doesn't have open gets no paste: Cursor's focus command says yes to any id
+  const other = "99999999-1234-1234-1234-123456789abc";
+  assert.match(JSON.parse(await ask(sock, JSON.stringify({ paste: other, text: "x" }) + "\n")).why, /isn't open/);
+  assert.deepStrictEqual([ran.splice(0), pastes], [[["composer.focusComposer", other]], []]);
+  // A lone space is pasted: over a whole selected box it is how Henchline empties it again
+  assert.deepStrictEqual(JSON.parse(await ask(sock, JSON.stringify({ paste: chat, text: " " }) + "\n")), { ok: true });
+  assert.deepStrictEqual([ran.splice(0).length, pastes.splice(0)], [2, [" "]]);
+  assert.deepStrictEqual(JSON.parse(await ask(sock, JSON.stringify({ focus: chat }) + "\n")), { ok: true });
+  assert.deepStrictEqual(ran.splice(0), [["composer.focusComposer", chat]]);
+  // A rename only opens Cursor's name box (its command waits there) and pastes nothing by itself
+  said = JSON.parse(await ask(sock, JSON.stringify({ rename: chat, name: "new name" }) + "\n"));
+  assert.deepStrictEqual([said, ran.splice(0), pastes], [{ ok: true }, [["composer.renameChat", chat]], []]);
+  // The name box's steps, each asked for by Henchline once it has seen the box: the name as one plain line
+  said = JSON.parse(await ask(sock, JSON.stringify({ name_box: "paste", name: " new\n\x1bname " }) + "\n"));
+  assert.deepStrictEqual([said, pastes.splice(0), clipboard], [{ ok: true }, ["new  name"], "mine"]);
+  assert.deepStrictEqual(ran.splice(0), [["editor.action.clipboardPasteAction"]]);  // no chat focused: the box is
+  assert.deepStrictEqual(JSON.parse(await ask(sock, JSON.stringify({ name_box: "accept" }) + "\n")), { ok: true });
+  assert.deepStrictEqual(JSON.parse(await ask(sock, JSON.stringify({ name_box: "close" }) + "\n")), { ok: true });
+  assert.deepStrictEqual(ran.splice(0), [["workbench.action.acceptSelectedQuickOpenItem"],
+                                         ["workbench.action.closeQuickOpen"]]);
+  assert.match(JSON.parse(await ask(sock, JSON.stringify({ name_box: "paste", name: " " }) + "\n")).why, /no name/);
+  assert.match(JSON.parse(await ask(sock, JSON.stringify({ name_box: "type" }) + "\n")).why, /not a name box step/);
+  // Cursor 3.33 has no "cycle model" command: the request is gone
+  assert.match(JSON.parse(await ask(sock, JSON.stringify({ cycle: chat }) + "\n")).why, /not a chat id/);
+  assert.deepStrictEqual([ran, pastes], [[], []]);
   extension.deactivate();
   console.log("ok");
 })().catch((e) => { console.error(e); process.exit(1); });

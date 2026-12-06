@@ -91,6 +91,62 @@ class Answers(unittest.TestCase):
         self.assertIs(got.refusal, Refusal.NOT_WORKING)
         asked.assert_called_once()  # opened, never stopped
 
+    def test_without_the_port_the_accessibility_bus_proves_the_selected_chat(self):
+        from unittest import mock
+        from voice.delivery import Delivery, Refusal
+        chat = "12345678-1234-1234-1234-123456789abc"
+        cdp, a11y = cursor_bridge.cursor_cdp, cursor_bridge.cursor_a11y
+        for working, refusal in ((False, Refusal.NOT_WORKING), (True, None)):
+            with mock.patch.object(cursor_bridge, "workspace_of", return_value="ws"), \
+                    mock.patch.object(cdp, "available", return_value=False), \
+                    mock.patch.object(a11y, "available", return_value=True), \
+                    mock.patch.object(a11y, "focused_generating", return_value=working), \
+                    mock.patch.object(cursor_bridge, "ask_window", return_value=Delivery.done()) as asked:
+                got = cursor_bridge.ask_selected(chat, {"stop": chat})
+                a11y.focused_generating.assert_called_once_with("ws", chat)  # it has the bridge focus that chat
+            self.assertIs(got.refusal, refusal)
+            self.assertEqual(asked.call_args_list[-1] == mock.call(chat, {"stop": chat, "focused": True}), working)
+
+    def test_focus_that_cant_be_seen_falls_back_to_the_bridges_own_rule(self):
+        from unittest import mock
+        from voice.delivery import Delivery
+        chat = "12345678-1234-1234-1234-123456789abc"
+        cdp, a11y = cursor_bridge.cursor_cdp, cursor_bridge.cursor_a11y
+        with mock.patch.object(cursor_bridge, "workspace_of", return_value="ws"), \
+                mock.patch.object(cdp, "available", return_value=False), \
+                mock.patch.object(a11y, "available", return_value=True), \
+                mock.patch.object(a11y, "focused_generating", return_value=None), \
+                mock.patch.object(cursor_bridge, "ask_window", return_value=Delivery.done()) as asked:
+            cursor_bridge.ask_selected(chat, {"stop": chat})
+        self.assertEqual(asked.call_args_list[-1], mock.call(chat, {"stop": chat}))  # not {"focused"}
+
+    def test_the_keyless_route_is_the_port_when_it_answers_else_the_accessibility_bus(self):
+        from unittest import mock
+        cdp, a11y = cursor_bridge.cursor_cdp, cursor_bridge.cursor_a11y
+        for port, bus, route in ((True, True, cdp), (False, True, a11y), (False, False, None)):
+            with mock.patch.object(cdp, "available", return_value=port), \
+                    mock.patch.object(a11y, "available", return_value=bus):
+                self.assertIs(cursor_bridge.keyless_route("ws"), route)
+
+    def test_a_rename_goes_by_the_route_that_can_see_cursors_name_box(self):
+        from unittest import mock
+        chat = "12345678-1234-1234-1234-123456789abc"
+        cdp, a11y = cursor_bridge.cursor_cdp, cursor_bridge.cursor_a11y
+        for port, bus, why in ((True, True, ""), (False, True, ""), (False, False, "can't see Cursor's name box")):
+            with mock.patch.object(cursor_bridge, "all_chats", return_value=[{"chat": chat}]), \
+                    mock.patch.object(cursor_bridge, "workspace_of", return_value="ws"), \
+                    mock.patch.object(cdp, "available", return_value=port), \
+                    mock.patch.object(a11y, "available", return_value=bus), \
+                    mock.patch.object(cdp, "rename", return_value="") as by_port, \
+                    mock.patch.object(a11y, "rename", return_value="") as by_bus, \
+                    mock.patch.dict(cursor_bridge._titles, clear=True):
+                self.assertIn(why, cursor_bridge.rename(chat, " new   name "))
+                self.assertEqual((by_port.called, by_bus.called), (port, bus and not port))
+                if bus and not port:
+                    by_bus.assert_called_once_with("ws", chat, "new name")
+                # Shown at once under the new name (Cursor's store has it later), and only when it was renamed
+                self.assertEqual(chat in cursor_bridge._titles, not why)
+
 
 if __name__ == "__main__":
     unittest.main()

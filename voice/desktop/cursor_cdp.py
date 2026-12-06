@@ -1,7 +1,9 @@
 """Words into a Cursor IDE chat through Cursor's own debugging port: no keys on the desktop, no window raised or
 focused, and it works with the screen locked (2026-11-16, Cursor 3.18).
 
-Cursor must run with --remote-debugging-port=PORT (localhost; install.sh agents adds it to Cursor's launcher).
+Only for a Cursor started by hand with --remote-debugging-port=PORT (localhost). Release builds since
+3.33 refuse that switch and exit, so Henchline no longer adds it to a launcher: where the port doesn't answer,
+voice/desktop/cursor_a11y.py does this job.
 Each chat's input box sits under an element carrying its chat id (data-composer-id), so the box is found by id,
 given the words (Input.insertText) and sent with a real Enter (Input.dispatchKeyEvent): Cursor submits a follow-up
 only on its box's Enter, and no command an extension can reach does it. The chat must be open in its window first
@@ -23,7 +25,10 @@ import re
 import threading
 import urllib.request
 
+from voice.desktop import cursor_titled
+
 PORT = int(os.environ.get("HENCHLINE_CURSOR_DEBUG_PORT", "9333"))
+ROUTE = "debugging port"  # this way of sending, for the log
 CHAT_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 SUBMIT_WAIT = 5.0  # seconds for the box to empty after Enter: Cursor took it
 WHOLE_SEND = 20.0  # seconds for all of it, connecting included
@@ -69,7 +74,7 @@ def page_of(where: str) -> str:
     except (OSError, ValueError):
         return ""
     found = [t.get("webSocketDebuggerUrl", "") for t in targets if isinstance(t, dict) and t.get("type") == "page"
-             and (t.get("title") == f"{where} - Cursor" or str(t.get("title", "")).endswith(f" - {where} - Cursor"))]
+             and cursor_titled(str(t.get("title", "")), where)]
     return found[0] if len(found) == 1 else ""
 
 

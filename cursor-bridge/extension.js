@@ -1,9 +1,12 @@
 // Henchline's bridge inside Cursor: each window listens on a private Unix socket and takes a few requests about
-// one agent chat, by its id: {"open"} brings it to the front (Cursor's composer.openComposer), {"cycle"} moves it
-// to its next model (composer.cycleModel), {"stop"} stops what it's doing (composer.cancelComposerStep),
-// {"model", "config"} sets its model
-// (cursorai.action.switchToModelSlug). Henchline writes into the chat itself (through Cursor's debugging port,
-// else with keys). No text and no other command reaches a chat.
+// one agent chat, by its id: {"open"} brings it to the front (Cursor's composer.openComposer), {"stop"} stops what
+// it's doing (composer.cancelComposerStep), {"model", "config"} sets its model
+// (cursorai.action.switchToModelSlug), {"rename", "name"} opens Cursor's name box for it (composer.renameChat).
+// Since 0.3.0, {"focus"} puts Cursor's own focus in that chat's input box (composer.focusComposer),
+// {"paste", "text"} pastes the words there through the clipboard, whose text is put back, and {"name_box"} pastes
+// a name into the open name box, accepts or closes it. Nothing here sends a chat's words:
+// Cursor sends a follow-up only from its box, so Henchline reads the box back and presses its Send button through
+// the accessibility bus (or, where Cursor still opens its debugging port, writes and sends through that).
 // Since 0.2.0, also about this window's own terminals (an agent CLI started in Cursor's terminal panel):
 // {"terminals"} lists them (their top process's pid, and since 0.2.2 which one is the window's active terminal and
 // which are hidden), and {"type"}, {"enter"}, {"escape"} write into one, but only while the program Henchline
@@ -29,6 +32,7 @@ const RUN_LINE = 16384;  // bytes of a {"run"} request's line: one command
 const RUN_MOST = 2048;  // characters in that command
 const PROMPT_SETTLE = 2000;  // ms a shell may take to be back at its prompt after Ctrl+C
 const NOT_A_LINE = /[\x00-\x1f\x7f-\x9f]/;  // a command with any of these (a newline, a tab, ESC) isn't one plain line
+const NOT_A_LINE_ALL = new RegExp(NOT_A_LINE.source, "g");  // every one of them, to take out of a name
 // Control characters a terminal or a TUI would act on instead of showing: C0 except tab and newline, DEL, and C1.
 // ESC above all: "ESC[201~" would end the paste early and type the rest as keys
 const CONTROLS = /[\x00-\x08\x0b-\x1f\x7f\x80-\x9f]/g;
@@ -36,8 +40,8 @@ let server = null;
 let files = [];
 
 // Cursor's stop and model commands act on its selected chat: the most recently focused of those open. Asked with
-// {"focused": true}, Henchline has just focused this chat's box through Cursor's debugging port and seen it hold
-// focus, so it is the selected one wherever its pane is; then it need only be open. Without
+// {"focused": true}, Henchline has just focused this chat's box and seen a chat box hold focus, so it is the
+// selected one wherever its pane is; then it need only be open. Without
 // that, the old rule: the chat must be the last listed (refuses a chat in the left pane, never the wrong one).
 async function actsOn(chat, focused) {
   if (!focused) await vscode.commands.executeCommand("composer.openComposer", chat);
@@ -220,6 +224,64 @@ function pause(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+// ms for Cursor to take a paste in before the clipboard gets its own text back. A paste Cursor takes later than
+// this would paste that text instead: Henchline reads the box back before anything is sent or accepted, and
+// puts the box back when it doesn't hold the words
+const PASTE_SETTLE = 300;
+
+// Clipboard pastes run one after another: two would paste each other's words
+let pasting = Promise.resolve();
+function pasted(text) {
+  const next = pasting.then(() => pasteNow(text), () => pasteNow(text));
+  pasting = next.then(() => {}, () => {});
+  return next;
+}
+
+// The words pasted where Cursor's focus is, and the clipboard's own text put back (a copied picture or file is
+// not text and is lost: an extension can read and write the clipboard's text only)
+async function pasteNow(text) {
+  const mine = await vscode.env.clipboard.readText();
+  await vscode.env.clipboard.writeText(text);
+  try {
+    await vscode.commands.executeCommand("editor.action.clipboardPasteAction");
+    await pause(PASTE_SETTLE);
+  } finally {
+    await vscode.env.clipboard.writeText(mine);
+  }
+}
+
+// {"paste": chat, "text"}: focus goes to that chat's box in the same breath as the paste, so the words can't land
+// where the user's focus was a moment before (a file, a terminal). Cursor's focus command says yes to any id, so
+// the chat must be one this window has open
+async function pasteInto(chat, text) {
+  const words = text.replace(/\r\n?/g, "\n").replace(CONTROLS, "");
+  // (a lone space is words: pasted over a whole selected box, it is how Henchline empties it again)
+  if (!words) return { ok: false, why: "no words" };
+  await vscode.commands.executeCommand("composer.focusComposer", chat);
+  const open = await vscode.commands.executeCommand("composer.getOrderedSelectedComposerIds");
+  if (!Array.isArray(open) || !open.includes(chat)) return { ok: false, why: "that chat isn't open in this window" };
+  await pasted(words);
+  return { ok: true };
+}
+
+// {"name_box": "paste", "name"}, {"name_box": "accept"}, {"name_box": "close"}: Cursor's "Chat name" box, which
+// {"rename"} opened. Henchline asks for the paste only once it has seen that box hold focus (a paste goes wherever
+// focus is, and nothing here can see where that is), reads the name back, and then asks to accept
+async function nameBox(step, name) {
+  if (step === "paste") {
+    const line = typeof name === "string" ? name.replace(NOT_A_LINE_ALL, " ").trim() : "";
+    if (!line || line.length > 120) return { ok: false, why: "no name given" };
+    await pasted(line);
+  } else if (step === "accept") {
+    await vscode.commands.executeCommand("workbench.action.acceptSelectedQuickOpenItem");
+  } else if (step === "close") {
+    await vscode.commands.executeCommand("workbench.action.closeQuickOpen");
+  } else {
+    return { ok: false, why: "not a name box step" };
+  }
+  return { ok: true };
+}
+
 // Requests for one terminal run one after another: two messages' pastes and Enters never interleave
 const queues = new Map();
 function oneAtATime(shell, work) {
@@ -270,7 +332,8 @@ function activate(context) {
       chunks.push(chunk);
       size += chunk.length;
       const head = chunks[0].toString("latin1", 0, 7);
-      if (size > (head === '{"type"' ? TYPE_LINE : head.startsWith('{"run"') ? RUN_LINE : LINE)) {
+      const wordy = head === '{"type"' || head === '{"paste';  // the two requests that carry words
+      if (size > (wordy ? TYPE_LINE : head.startsWith('{"run"') ? RUN_LINE : LINE)) {
         handled = true;
         conn.destroy();
         return;
@@ -326,29 +389,26 @@ function activate(context) {
           conn.end(JSON.stringify({ ok: true }) + "\n");
           return;
         }
-        if (typeof asked.cycle === "string" && CHAT_ID.test(asked.cycle)) {
-          // The chat's next model, as Cursor's own "cycle model" does: no keys, no text; Henchline reads the model
-          // it lands on from Cursor's store and asks again until it's the one picked on the phone
-          await vscode.commands.executeCommand("composer.openComposer", asked.cycle);
-          // Cycle only when that chat is the one Cursor has selected now: its "cycle model" takes no chat id and
-          // works on the selected one, which must not be another chat
-          const selected = await vscode.commands.executeCommand("composer.getOrderedSelectedComposerIds");
-          const first = Array.isArray(selected) ? selected[selected.length - 1] : undefined;
-          if (first !== asked.cycle) {
-            conn.end(JSON.stringify({ ok: false, why: "another chat is selected", selected }) + "\n");
-            return;
-          }
-          await vscode.commands.executeCommand("composer.cycleModel");
+        if (typeof asked.focus === "string" && CHAT_ID.test(asked.focus)) {
+          await vscode.commands.executeCommand("composer.focusComposer", asked.focus);
           conn.end(JSON.stringify({ ok: true }) + "\n");
+          return;
+        }
+        if (typeof asked.paste === "string" && CHAT_ID.test(asked.paste) && typeof asked.text === "string") {
+          conn.end(JSON.stringify(await pasteInto(asked.paste, asked.text)) + "\n");
           return;
         }
         if (typeof asked.rename === "string" && CHAT_ID.test(asked.rename) && typeof asked.name === "string" &&
             asked.name.trim().length > 0 && asked.name.length <= 120) {
-          // The phone's /rename for an editor chat: Cursor's own rename, given the chat and its new name. Henchline
-          // reads the name back from Cursor's store to know it took
-          // It opens Cursor's own "Chat name" box and waits there: not awaited, Henchline fills the box in
+          // The phone's /rename for an editor chat: Cursor's own rename, given the chat
+          // It opens Cursor's own "Chat name" box and waits there: not awaited, Henchline has the box filled in
+          // ({"name_box"} below, or through the debugging port)
           vscode.commands.executeCommand("composer.renameChat", asked.rename).then(undefined, () => {});
           conn.end(JSON.stringify({ ok: true }) + "\n");
+          return;
+        }
+        if (typeof asked.name_box === "string") {
+          conn.end(JSON.stringify(await nameBox(asked.name_box, asked.name)) + "\n");
           return;
         }
         if (typeof asked.open !== "string" || !CHAT_ID.test(asked.open)) throw new Error("not a chat id");
@@ -359,7 +419,7 @@ function activate(context) {
         // open beside it refused every text to the first, 2026-11-16. openComposer has just made this one the
         // selected chat in its pane, so it must be among them.)
         // {"strict": true} (Henchline about to type with keys, which go to the focused chat) keeps the old rule:
-        // the last listed. Sending through Cursor's debugging port finds the box by id, so it needs only "open".
+        // the last listed. Every other way of sending finds or focuses the box by the chat's id: only "open".
         const selected = await vscode.commands.executeCommand("composer.getOrderedSelectedComposerIds");
         const listed = Array.isArray(selected) ? selected : [];
         const open = asked.strict === true ? listed[listed.length - 1] === asked.open : listed.includes(asked.open);

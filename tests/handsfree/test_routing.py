@@ -540,6 +540,25 @@ class Refusals(unittest.TestCase):
         typed.assert_not_called()
         said.assert_called_once_with(got.why)
 
+    def test_a_cursor_chat_goes_by_the_keyless_route_and_is_never_also_typed_with_keys(self):
+        from voice.delivery import Delivery, Refusal
+        from voice.state import Speaker
+        chat = "12345678-1234-1234-1234-123456789abc"
+        speaker = Speaker(f"cursor-{chat}", "cursor", "ws")
+        for answer, refusal in (("", None), ("the words didn't land in that chat's box", Refusal.CURSOR_REFUSED)):
+            route = mock.Mock(ROUTE="accessibility bus")
+            route.send.return_value = answer
+            with mock.patch.object(routing, "place", return_value=""), \
+                    mock.patch.object(routing, "say"), \
+                    mock.patch.object(routing.cursor_bridge, "keyless_route", return_value=route), \
+                    mock.patch.object(routing.cursor_bridge, "open_chat", return_value=Delivery.done()), \
+                    mock.patch.object(routing.subprocess, "run") as typed:
+                got = routing.deliver_words("hello", routing.Heard.TEXTED, to=speaker, urgent=True)
+            self.assertIs(got.refusal, refusal)
+            self.assertEqual(route.send.call_args.args[:2], ("ws", chat))
+            self.assertIs(route.send.call_args.kwargs["urgent"], True)
+            typed.assert_not_called()
+
     def test_two_threads_each_get_their_own_reason(self):
         from voice.state import Speaker
         gone = Speaker("claude-gone", "claude", "job", Tab("tmux", "%1"))
