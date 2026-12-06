@@ -255,3 +255,42 @@ class TabChat(unittest.TestCase):
         self.assertFalse(old.exists())
         self.assertTrue(other.exists())  # another Cursor chat is not this one
         renamed.assert_called_once_with(f"cursor-{chat}", f"grok-{chat}")
+
+
+class TrustQuestion(unittest.TestCase):
+    """Grok's question about a folder it has not trusted is answered with its key, and only that question."""
+
+    FOLDER = Path("/work/project")
+    ASKED = ["", "    Do you trust the contents of this directory?", "    /work/project", "",
+             "    Grok Build may run or modify contents in this directory,", "    posing security risks.", "",
+             "    Yes, proceed                 y", "    No, quit                     n", ""]
+
+    def answer(self, shown: list[str]) -> list[tuple]:
+        """The keys accept_trust sent with that screen up."""
+        sent = []
+
+        def send(*args: str):
+            sent.append(args)
+            return mock.Mock(returncode=0)
+
+        with mock.patch.object(tmux, "out", return_value="\n".join(shown)), mock.patch.object(tmux, "tmux", send), \
+                mock.patch.object(tmux.time, "sleep"):
+            self.accepted = tmux.accept_trust(Tab("tmux", "%3"), self.FOLDER, "grok", wait=0.05)
+        return sent
+
+    def test_the_question_for_that_folder_gets_its_yes_key(self):
+        self.assertEqual(self.answer(self.ASKED), [("send-keys", "-t", "%3", "y")])
+        self.assertTrue(self.accepted)
+
+    def test_another_folders_question_is_left(self):
+        self.assertEqual(self.answer([line.replace("/work/project", "/work/other") for line in self.ASKED]), [])
+        self.assertFalse(self.accepted)
+
+    def test_a_prompt_that_only_mentions_the_words_is_left(self):
+        chat = ["> Do you trust the contents of this directory? /work/project", "╭──────────────────────╮",
+                "│ y                    │", "╰── Grok 4.7 (high) ───╯"]
+        self.assertEqual(self.answer(chat), [])
+
+    def test_a_question_whose_yes_is_another_key_is_left(self):
+        self.assertEqual(self.answer([line.replace("proceed                 y", "proceed                 1")
+                                      for line in self.ASKED]), [])

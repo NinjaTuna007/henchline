@@ -88,8 +88,9 @@ class TrustIsTheUsers(unittest.TestCase):
 
     def setUp(self):
         self.home = Path(tempfile.mkdtemp(dir=sandbox.HOME))
-        self.claude, self.codex = [], []
-        for p in (mock.patch.object(server.Path, "home", return_value=self.home),
+        self.claude, self.codex, self.grok = [], [], []
+        for p in (mock.patch.object(server.grok_acp, "trusted_folders", lambda: list(self.grok)),
+                  mock.patch.object(server.Path, "home", return_value=self.home),
                   mock.patch.object(server.tmux, "tmux", no_real_tmux),
                   mock.patch.object(server.tmux, "out", lambda *a: ""),
                   mock.patch.object(server, "trusted_folders", lambda limit=30: list(self.claude)),
@@ -100,7 +101,7 @@ class TrustIsTheUsers(unittest.TestCase):
         self.folder.mkdir()
 
     def test_a_folder_the_agent_doesnt_trust_is_answered_only_on_the_users_yes(self):
-        for agent in ("claude", "codex"):
+        for agent in ("claude", "codex", "grok"):
             self.assertIs(server.trust_answer(agent, self.folder, said_yes=False), False)  # waits in tmux
             self.assertIs(server.trust_answer(agent, self.folder, said_yes=True), True)
 
@@ -110,6 +111,9 @@ class TrustIsTheUsers(unittest.TestCase):
         self.assertIsNone(server.trust_answer("codex", self.folder, said_yes=False))
         self.codex = []
         self.assertIs(server.trust_answer("codex", self.folder, said_yes=False), False)  # Claude's trust isn't Codex's
+        self.assertIs(server.trust_answer("grok", self.folder, said_yes=False), False)  # nor Grok's
+        self.grok = [self.folder]
+        self.assertIsNone(server.trust_answer("grok", self.folder, said_yes=False))
 
     def test_a_cursor_marker_never_answers_for_claude(self):
         StartFolders.cursor_trusts(self, self.folder, 100)

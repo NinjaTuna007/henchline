@@ -423,6 +423,9 @@ TRUST_QUESTIONS = {
     "claude": (("trust this folder", "quick safety check"), "❯", "❯ yes, i trust this folder"),
     "codex": (("do you trust the contents of this directory",), "›", "› 1. yes, continue"),
 }
+# Grok's question has no highlighted answer to move to: each answer names its key ("Yes, proceed   y").
+# (words of the question, the answer line that is yes, its key)
+_TRUST_KEYS = {"grok": ("do you trust the contents of this directory", "yes, proceed", "y")}
 
 
 def accept_trust(tab: Tab, folder: Path, agent: str = "claude", wait: float = 12.0) -> bool:
@@ -431,6 +434,8 @@ def accept_trust(tab: Tab, folder: Path, agent: str = "claude", wait: float = 12
     down to it if need be) being the yes. Anything else is left for the user (`tmux attach -t henchline`). Only for
     a folder the user picked or typed on the phone: their first message must not be the answer (it was, in a
     test, 2026-11-16, and the agent exited)."""
+    if agent in _TRUST_KEYS:
+        return _accept_trust_by_key(tab, folder, agent, wait)
     if agent not in TRUST_QUESTIONS:
         return False
     words, mark, yes = TRUST_QUESTIONS[agent]
@@ -460,6 +465,23 @@ def accept_trust(tab: Tab, folder: Path, agent: str = "claude", wait: float = 12
                 tmux("send-keys", "-t", tab.address, "Down")
                 time.sleep(0.3)
             return False
+        time.sleep(0.5)
+    return False
+
+
+def _accept_trust_by_key(tab: Tab, folder: Path, agent: str, wait: float) -> bool:
+    """accept_trust for an agent whose question is answered with a key: pressed only while that very question is
+    on screen, with the folder's own path and the yes answer naming that key. The whole pane is read: Grok
+    centres its question, so it is not in the last lines."""
+    words, yes, key = _TRUST_KEYS[agent]
+    shown = str(folder).replace(str(Path.home()), "~", 1)
+    until = time.monotonic() + wait
+    while time.monotonic() < until:
+        lines = [line.strip() for line in out("capture-pane", "-p", "-t", tab.address).splitlines()]
+        asked = any(words in line.lower() for line in lines) and any(line in (shown, str(folder)) for line in lines)
+        if asked and any(line.lower().startswith(yes) and line.split()[-1] == key for line in lines):
+            done = tmux("send-keys", "-t", tab.address, key)
+            return bool(done and done.returncode == 0)
         time.sleep(0.5)
     return False
 

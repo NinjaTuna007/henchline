@@ -1594,7 +1594,7 @@ def typed_folder(given: str) -> Path | None:
     return path
 
 
-ASKS_TRUST = ("claude", "codex")  # the agents whose trust question a new chat may answer (tmux.accept_trust)
+ASKS_TRUST = ("claude", "codex", "grok")  # the agents whose trust question a new chat may answer (tmux.accept_trust)
 
 
 def trusted_by(agent: str) -> set[Path]:
@@ -2053,6 +2053,7 @@ async def crew_new(request: web.Request) -> web.Response:
     # A folder the agent doesn't trust yet makes it ask first: answered (once that exact question is on screen)
     # only when the user said yes on the phone (trust_answer), else it waits in tmux
     answer = await loop.run_in_executor(None, trust_answer, agent, match, typed or confirmed)
+    accepted = False
     if answer is not None:
         name = agent.capitalize()
         wait = 8.0 if agent == "codex" else 12.0
@@ -2064,9 +2065,13 @@ async def crew_new(request: web.Request) -> web.Response:
     # Every start is told to the phone: the agent runs commands without asking (auto mode, Run Everything, Codex's
     # reviewer), so one started by anything else on the tailnet can't go unseen
     # Not awaited: a slow ntfy mustn't hold up the chat. Only the folder's name goes to ntfy.sh, never its path
+    # One whose trust question was left unanswered runs nothing yet, and the phone is told that instead
+    waits = answer is not None and not accepted
     loop.run_in_executor(None, notice, f"{agent.capitalize()} started in {match.name}",
-                         f"From a new chat, in {match.name}. It runs commands without asking; "
-                         "`tmux attach -t henchline` to watch.")
+                         f"From a new chat, in {match.name}. "
+                         + ("It is waiting at its trust question for that folder: `tmux attach -t henchline` to "
+                            "answer it." if waits else
+                            "It runs commands without asking; `tmux attach -t henchline` to watch."))
     pid = await loop.run_in_executor(None, tmux.pane_pid, tab)
     await loop.run_in_executor(None, spawned, lambda alive: [*alive[-49:], {"pane": tab.address, "pid": pid}])
     log(HANDSFREE_LOG, f"started {agent} in {match} (tmux {tab.address}) from the phone")
