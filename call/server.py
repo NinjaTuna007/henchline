@@ -655,7 +655,7 @@ def agents() -> dict:
                # a workflow running in it: shown in place of the chat's last line on the phone's list
                "workflow": workflows.live(s.session) if s.agent == "claude" else None,
                # last hands-free / talkback / PTT line for the chat-list row (not a full duplex mirror)
-               "last": last_line(s.session)}
+               "last": _last_line_json(s.session)}
               for s in recent_speakers() if routing.reachable(s)]
     for entry in listed:
         entry["state"] = "running"
@@ -697,6 +697,12 @@ def where_of(agent: str, session: str) -> str:
     return ""
 
 
+def _last_line_json(session: str) -> dict | None:
+    """That chat's newest kept line as the phone reads it (from, text, mine, at), or None when none is kept."""
+    line = last_line(session)
+    return line.to_json() if line else None
+
+
 def others(listed: set[str], over: list[str], within: float = RECENT_CHAT) -> list[dict]:
     """The chats that spoke or texted in the last `within` seconds, or ended in that time, but aren't running now
     (not in `listed`): each with its name ("Claude, in kite designer", as on the crew) and its state, "ended" (a
@@ -734,7 +740,7 @@ def others(listed: set[str], over: list[str], within: float = RECENT_CHAT) -> li
             with contextlib.suppress(Exception):
                 name += chat_named(speaker)
         out.append({"session": session, "name": name, "state": "ended" if session in ended else "gone",
-                    "last": last_line(session)})
+                    "last": _last_line_json(session)})
     return out
 
 

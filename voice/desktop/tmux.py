@@ -196,7 +196,7 @@ def clean_env() -> list[str]:
     return [env, *(f"-u{name}" for name in sorted(names))] if env and names else []
 
 
-def _window(folder: Path, name: str, argv: list[str]) -> Tab:
+def start_window(folder: Path, name: str, argv: list[str]) -> Tab:
     """A tmux window running `argv` in that folder. The pane, or empty when it couldn't start.
     This is the starter: a new chat, a resume, and the Grok driver all come through here."""
     program = shutil.which(argv[0]) if argv else ""
@@ -218,7 +218,7 @@ def start(agent: str, folder: Path, model: str = "", params: dict | None = None,
     flags: its permission flags instead of the new-chat ones (a deployed child gets no more than its boss)."""
     command = COMMANDS.get(agent, [""]) if flags is None else [COMMANDS.get(agent, [""])[0], *flags]
     chosen = model_args(agent, model, params or {}) if model else []  # checked by the caller
-    return _window(folder, f"{agent}:{folder.name}", [*command, *chosen])
+    return start_window(folder, f"{agent}:{folder.name}", [*command, *chosen])
 
 
 def resume(agent: str, folder: Path, chat: str) -> Tab:
@@ -232,7 +232,7 @@ def resume(agent: str, folder: Path, chat: str) -> Tab:
     argv = {"claude": ["claude", *flags, "--resume", chat],
             "cursor": ["cursor-agent", *flags, "--resume", chat],
             "codex": ["codex", "resume", *flags, chat]}.get(agent)
-    return _window(folder, f"{agent}:{chat[:8]}", argv) if argv else Tab()
+    return start_window(folder, f"{agent}:{chat[:8]}", argv) if argv else Tab()
 
 
 RULES = set("─━▄▀")  # Claude draws its box with lines, the old Cursor CLI with half blocks (▄ above, ▀ below)

@@ -622,9 +622,33 @@ def recent_speakers() -> list[Speaker]:
     return [s for s in found if s and time.time() - s.at < SPEAKER_MEMORY]
 
 
+@dataclass
+class ChatLine:
+    """One line kept for a chat's row on the phone's list."""
+    sender: str  # "you", or the agent's name as shown ("Claude")
+    text: str
+    mine: bool  # the user said it
+    at_ms: int  # when, in ms since the epoch: as the app stores chat times
+
+    def to_json(self) -> dict:
+        """As the file and the phone hold it: keys from, text, mine, at."""
+        return {"from": self.sender, "text": self.text, "mine": self.mine, "at": self.at_ms}
+
+    @classmethod
+    def from_json(cls, data: object) -> ChatLine | None:
+        """The line a kept record holds, or None when it is not one (another shape, or no words)."""
+        if not isinstance(data, dict) or not str(data.get("text") or "").strip():
+            return None
+        try:
+            at_ms = int(data.get("at") or 0)
+        except (TypeError, ValueError):
+            return None
+        return cls(str(data.get("from") or ""), str(data["text"]), bool(data.get("mine")), at_ms)
+
+
 def record_last(session: str, text: str, *, mine: bool, agent: str = "") -> None:
-    """Keep the last few lines for a chat on the phone's list (who said what, newest last). `at` is ms, as the app
-    stores chat times. Skips the switchboard and empty words."""
+    """Keep the last few lines for a chat on the phone's list (who said what, newest last). Skips the switchboard
+    and empty words."""
     words = text.strip()
     if not session or not words or session.startswith(f"{BY_HANDSFREE}-") or session == BY_HANDSFREE:
         return
@@ -632,11 +656,8 @@ def record_last(session: str, text: str, *, mine: bool, agent: str = "") -> None
     who = "you" if mine else (agent.capitalize() if agent else session.split("-", 1)[0].capitalize())
     # One lock for the folder, not one per chat: the sweep below then never deletes a file another writer holds
     with file_lock(LAST_LINES / _LAST_LINES_LOCK):
-        lines = read_json(path).get("lines") if path.exists() else None
-        if not isinstance(lines, list):
-            lines = []
-        lines.append({"from": who, "text": words, "mine": mine, "at": int(time.time() * 1000)})
-        write_json(path, {"lines": lines[-LAST_LINES_KEEP:]}, private=True)
+        lines = [*recent_lines(session), ChatLine(who, words, mine, int(time.time() * 1000))]
+        write_json(path, {"lines": [line.to_json() for line in lines[-LAST_LINES_KEEP:]]}, private=True)
         _prune_last_lines(time.time())
 
 
@@ -654,13 +675,13 @@ def _prune_last_lines(now: float) -> None:
                 path.unlink()
 
 
-def last_line(session: str) -> dict | None:
+def last_line(session: str) -> ChatLine | None:
     """The newest kept line for that chat, or None."""
     lines = recent_lines(session)
     return lines[-1] if lines else None
 
 
-def recent_lines(session: str) -> list[dict]:
+def recent_lines(session: str) -> list[ChatLine]:
     """The kept lines for that chat, oldest first (at most LAST_LINES_KEEP)."""
     if not session:
         return []
@@ -668,4 +689,4 @@ def recent_lines(session: str) -> list[dict]:
     lines = data.get("lines") if isinstance(data, dict) else None
     if not isinstance(lines, list):
         return []
-    return [line for line in lines if isinstance(line, dict) and str(line.get("text") or "").strip()]
+    return [line for line in map(ChatLine.from_json, lines) if line]

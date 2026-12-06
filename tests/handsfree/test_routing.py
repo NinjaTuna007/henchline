@@ -535,7 +535,7 @@ class Refusals(unittest.TestCase):
                 mock.patch.object(routing.subprocess, "run") as typed:
             got = routing.deliver_words("How far along?", routing.Heard.TEXTED, to=window)
         self.assertFalse(got)
-        self.assertIs(got.refusal, Refusal.CURSOR_CHAT_NOT_OPENED)
+        self.assertIs(got.refusal, Refusal.CURSOR_NO_CHAT_ID)
         self.assertIn("Cursor window", got.why)
         typed.assert_not_called()
         said.assert_called_once_with(got.why)

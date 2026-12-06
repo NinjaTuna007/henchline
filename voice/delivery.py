@@ -26,6 +26,7 @@ class Refusal(str, Enum):
     NOBODY = "nobody to send to"
     NOT_PLACED = "not placed"  # the chat couldn't be found running or started
     CURSOR_REFUSED = "Cursor didn't take it"
+    CURSOR_NO_CHAT_ID = "that Cursor session is a window, not one chat"  # nothing was tried: no chat to open
     CURSOR_CHAT_NOT_OPENED = "the Cursor chat couldn't be opened"
     NO_CURSOR_WINDOW = "no Cursor window"
     SCREEN_LOCKED = "the screen is locked"

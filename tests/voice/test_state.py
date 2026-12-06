@@ -68,9 +68,10 @@ class LastLines(unittest.TestCase):
         state.record_last("cursor-abc", "four", mine=False, agent="cursor")
         state.record_last("handsfree", "ignore me", mine=False, agent="handsfree")
         lines = state.recent_lines("cursor-abc")
-        self.assertEqual([l["text"] for l in lines], ["two", "three", "four"])
-        self.assertEqual(state.last_line("cursor-abc")["text"], "four")
-        self.assertFalse(state.last_line("cursor-abc")["mine"])
+        self.assertEqual([line.text for line in lines], ["two", "three", "four"])
+        self.assertEqual(state.last_line("cursor-abc").text, "four")
+        self.assertFalse(state.last_line("cursor-abc").mine)
+        self.assertEqual(set(state.last_line("cursor-abc").to_json()), {"from", "text", "mine", "at"})
         self.assertIsNone(state.last_line("handsfree"))
 
     def test_an_expired_chats_lines_go_with_the_next_line_written(self):
@@ -83,7 +84,7 @@ class LastLines(unittest.TestCase):
         state.record_last("cursor-abc", "now", mine=True, agent="cursor")
         self.assertFalse(kept.exists())
         self.assertFalse(leftover.exists())
-        self.assertEqual(state.last_line("cursor-abc")["text"], "now")
+        self.assertEqual(state.last_line("cursor-abc").text, "now")
         self.assertEqual(state.recent_lines("cursor-old"), [])
 
 

@@ -274,8 +274,8 @@ def _launch_grok(chain: str, slot: str, boss: Speaker, depth: int, match: Path, 
     ask_file = STATE_DIR / f"{token}.ask"
     sock = STATE_DIR / f"{token}.sock"
     ask_file.write_text(ASK_PREFIX + ask)
-    tab = tmux._window(match, f"grok:{match.name}",
-                       driver_argv(match, ask_file, sock, "--always-approve" in flags))
+    tab = tmux.start_window(match, f"grok:{match.name}",
+                            driver_argv(match, ask_file, sock, "--always-approve" in flags))
     if not tab:
         ask_file.unlink(missing_ok=True)
         print("grok didn't start")

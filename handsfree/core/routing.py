@@ -1062,7 +1062,7 @@ def deliver_words(text: str, heard: Heard, to: Speaker | None = None, urgent: bo
             # and that chat's handsfree text comes back under its own id: the question would stay in the
             # window's phone chat and the answer arrive in another.
             log(HANDSFREE_LOG, f"Cursor session {speaker.session[:48]} has no chat id: nothing typed into the window")
-            return refuse(Refusal.CURSOR_CHAT_NOT_OPENED,
+            return refuse(Refusal.CURSOR_NO_CHAT_ID,
                           "That phone chat is the Cursor window, not one composer chat. "
                           "Text the agent chat itself so the reply stays in the same conversation.", quiet)
         if not cursor_bridge.open_chat(speaker.where, chat, strict=True):
