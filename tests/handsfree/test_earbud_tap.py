@@ -135,6 +135,14 @@ class TapTurn(unittest.TestCase):
             self.taker.tapped.tapped_at = time.monotonic()
             self.taker.take([], -60.0, Heard.WOKE)
         self.assertLess(time.monotonic() - began, 5.0)
+        self.taker.act.assert_called_once()  # the buds were still there: sent, as before there was a wait
+        self.assertFalse(self.taker.dropped)
+
+    def test_the_log_says_when_a_taps_words_are_held(self):
+        self.taker.read = self.reader()
+        self.taker.take([], -60.0, Heard.WOKE)
+        held = [call.args[1] for call in turn.log.call_args_list if "holding the words" in call.args[1]]
+        self.assertEqual(len(held), 1)
 
 
 if __name__ == "__main__":

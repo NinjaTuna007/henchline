@@ -200,6 +200,7 @@ TEXTS = STATE / "texts"  # each text an agent sent the phone (`handsfree text`):
 # Last few lines per chat (hands-free / PTT / talkback), for the phone's chat-list row — not a full mirror
 LAST_LINES = STATE / "chat.last"
 LAST_LINES_KEEP = 3  # how many lines each chat keeps
+_LAST_LINES_LOCK = ".lock"  # in LAST_LINES: held for each read-change-write of a chat's lines, and for the sweep
 CALL_MIRROR = STATE / "call.mirror"  # a Claude Code session's terminal side, for the call's chat (call/hooks/mirror.py)
 CALL_ORIGIN = STATE / "call.origin"  # the call page's https address, as the phone reached it: links to files
 CALL_PORT = 8790
@@ -661,12 +662,9 @@ def record_last(session: str, text: str, *, mine: bool, agent: str = "") -> None
         _prune_last_lines(time.time())
 
 
-_LAST_LINES_LOCK = ".lock"
-
-
 def _prune_last_lines(now: float) -> None:
-    """Drop the kept lines of chats whose speaker has expired: no line for SPEAKER_MEMORY, which is also how long a
-    speaker that says nothing is remembered. Called with the folder's lock held."""
+    """Drop kept lines no line was added to for SPEAKER_MEMORY (as long as a silent speaker is remembered).
+    Called with the folder's lock held."""
     for path in LAST_LINES.iterdir():
         if path.name == _LAST_LINES_LOCK:
             continue

@@ -135,7 +135,7 @@ class Turn:
     def take(self, frames: list[np.ndarray], floor: float, heard: Heard) -> float | None:
         """One turn, end to end; returns seconds to keep listening (0: the default), None if no words."""
         tapped_at = self.tapped.tapped_at if self.tapped is not None else 0.0
-        frames = self.record(frames, floor, heard)
+        frames = self.record(frames, floor, heard, tapped_at)
         if frames is None:
             return None if self.dropped else 0.0
         try:
@@ -166,8 +166,10 @@ class Turn:
         finally:
             release_phase(BY_HANDSFREE)  # act() normally has already, before anything is sent
 
-    def record(self, frames: list[np.ndarray], floor: float, heard: Heard) -> list[np.ndarray] | None:
-        """Frames until a pause, "over", or the limit; None if push-to-talk or the phone's own ears took over."""
+    def record(self, frames: list[np.ndarray], floor: float, heard: Heard,
+               tapped_at: float = 0.0) -> list[np.ndarray] | None:
+        """Frames until a pause, "over", or the limit; None if push-to-talk or the phone's own ears took over.
+        tapped_at: for a turn an earbud tap started, when its key came (time.monotonic()), as take() read it."""
         set_phase(Phase.RECORDING, BY_HANDSFREE)  # talkback goes quiet and holds
         self.show(Mode.RECORDING)
         if self.live:  # a turn that failed before it was transcribed: its decoding stops
@@ -177,7 +179,6 @@ class Turn:
             if self.live:
                 self.live.feed(frame)
         since, quiet, peak = time.monotonic(), 0, -120.0
-        tapped_at = self.tapped.tapped_at if self.tapped is not None else 0.0
         began = self.played_at() - len(frames) / PER_SECOND  # for the phone's takeover: from the pre-roll on
         started = heard is not Heard.WOKE  # after "hey Claude" people pause for the chime
         calling = in_call()
@@ -299,10 +300,14 @@ class Turn:
 
     def buds_stayed(self, tapped_at: float) -> bool:
         """Wait until BUDS_STAY_S after the tap's key (time.monotonic()); False as soon as the buds disconnect.
-        Nothing to wait for when the recording already ran that long."""
+        Nothing to wait for when the recording already ran that long. Hands-free closing ends the wait early, and
+        buds still connected then count as stayed: the words are sent, as they were before there was a wait."""
         until = tapped_at + BUDS_STAY_S
+        left = until - time.monotonic()
+        if left > 0:  # in the log: a tap answered late was waiting here, not transcribing
+            log(HANDSFREE_LOG, f"earbud tap: holding the words {left:.1f}s more, until the buds have stayed")
         while time.monotonic() < until and not buds_left(self.tapped.gone_at, tapped_at):
-            if self.stop.wait(0.05):  # hands-free is closing: no longer worth the wait
+            if self.stop.wait(0.05):
                 break
         return not buds_left(self.tapped.gone_at, tapped_at)
 
