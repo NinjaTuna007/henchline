@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 from voice.agents import process
@@ -61,13 +62,11 @@ def agent_in(pane_pid: int) -> int:
 # Claude Code's aliases for the newest of each model (`claude --model`, `/model`)
 CLAUDE_MODELS = [("opus", "Opus"), ("sonnet", "Sonnet"), ("fable", "Fable"), ("haiku", "Haiku")]
 MODEL_FLAG = {"claude": "--model", "codex": "-m", "cursor": "--model", "grok": "--model"}
-_cursor_models: tuple[float, list[dict]] = (0.0, [])
-_grok_models: tuple[float, list[dict]] = (0.0, [])
+_listed_models: dict[str, tuple[float, list[dict]]] = {}  # per program: when its `models` was last asked, and the rows
 
 
 def models(agent: str) -> list[dict]:
     """The models a new chat (or a switch) can pick for that agent: [{id, name}], as each CLI lists them."""
-    global _cursor_models, _grok_models
     if agent == "claude":
         return [{"id": i, "name": n} for i, n in CLAUDE_MODELS]
     if agent == "codex":  # Codex's own cache of the account's models; the hidden ones (its reviewer) left out
@@ -77,29 +76,25 @@ def models(agent: str) -> list[dict]:
             return []
         return [{"id": m["slug"], "name": m.get("display_name", m["slug"])} for m in listed
                 if isinstance(m, dict) and m.get("slug") and m.get("visibility") == "list"]
-    if agent == "cursor":  # `cursor-agent models`, asked at most every ten minutes
-        at, found = _cursor_models
-        if time.monotonic() - at > 600 or not found:
-            try:
-                listing = subprocess.run([shutil.which("cursor-agent") or "cursor-agent", "models"],
-                                         capture_output=True, text=True, timeout=20).stdout
-            except (OSError, subprocess.TimeoutExpired):
-                listing = ""
-            found = parse_cursor_models(listing)
-            _cursor_models = (time.monotonic(), found)
-        return found
-    if agent == "grok":  # `grok models`, asked as seldom as Cursor's
-        at, found = _grok_models
-        if time.monotonic() - at > 600 or not found:
-            try:
-                listing = subprocess.run([shutil.which("grok") or "grok", "models"],
-                                         capture_output=True, text=True, timeout=20).stdout
-            except (OSError, subprocess.TimeoutExpired):
-                listing = ""
-            found = parse_grok_models(listing)
-            _grok_models = (time.monotonic(), found)
-        return found
+    if agent == "cursor":
+        return _models_listed_by("cursor-agent", parse_cursor_models)
+    if agent == "grok":
+        return _models_listed_by("grok", parse_grok_models)
     return []
+
+
+def _models_listed_by(program: str, parse: Callable[[str], list[dict]]) -> list[dict]:
+    """What `<program> models` lists, parsed; asked at most every ten minutes, and again while it listed nothing."""
+    at, found = _listed_models.get(program, (0.0, []))
+    if time.monotonic() - at > 600 or not found:
+        try:
+            listing = subprocess.run([shutil.which(program) or program, "models"],
+                                     capture_output=True, text=True, timeout=20).stdout
+        except (OSError, subprocess.TimeoutExpired):
+            listing = ""
+        found = parse(listing)
+        _listed_models[program] = (time.monotonic(), found)
+    return found
 
 
 def parse_grok_models(listing: str) -> list[dict]:

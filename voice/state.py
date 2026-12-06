@@ -539,7 +539,7 @@ class Speaker:
                 continue
             # A Grok chat in a tab was known as a Cursor one before Grok was an agent of its own: the record of
             # this very chat under Cursor's key goes too, and the phone's chat follows it
-            if (self.agent, other.agent) == ("grok", "cursor") and other.session == f"cursor-{self.session[5:]}":
+            if (self.agent, other.agent) == ("grok", "cursor") and other.session == f"cursor-{self.session.removeprefix('grok-')}":
                 path.unlink(missing_ok=True)
                 renamed(other.session, self.session)
                 continue

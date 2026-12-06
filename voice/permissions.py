@@ -170,8 +170,9 @@ def resume_flags(agent: str, chat: str) -> list[str]:
     """The flags a resumed chat starts with: the mode it last had, capped at running commands without asking
     (a chat reopened by a message nobody is watching never comes back bypassing every check). Claude: ask mode
     when the record can't be read. Cursor: --force only when its record says so; its settings may still run
-    everything, which resume_refusal checks first. Grok: always ask mode. Codex: its last turn's approval policy, sandbox and reviewer,
-    which override its settings file; asking (CODEX_ASKING[0]) when any of them can't be read."""
+    everything, which resume_refusal checks first. Grok: always ask mode. Codex: its last turn's approval policy,
+    sandbox and reviewer, which override its settings file; asking (CODEX_ASKING[0]) when any of them can't be
+    read."""
     if agent == "claude":
         mode = claude_mode(chat) or "default"
         if mode == "bypassPermissions":

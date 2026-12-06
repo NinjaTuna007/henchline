@@ -28,6 +28,7 @@ AGENT_PROCESSES = [
 # Each agent's talkback voice (Kokoro), so the user knows who speaks; any other agent gets the default
 AGENT_VOICES = {"claude": "af_heart", "cursor": "af_bella", "codex": "bf_alice", "grok": "af_sky"}
 DEFAULT_VOICE = "af_sky"
+_GROK_PROGRAM = "agent-host"  # what `grok` execs: alone it is a Grok chat in a tab
 SPOKEN_TO = ("claude", "cursor", "codex", "grok")  # agents hands-free can switch to by name
 CURSOR_EDITOR = re.compile(r"(^|/)cursor$")  # the editor itself, not its CLI agent
 CLAUDE_DAEMON = b"bg-pty-host"  # Claude Code's background-session host
@@ -45,7 +46,7 @@ class Process:
         # the driver is the agent there, not this child, and its second word is also the Cursor CLI's name.
         if self.words and Path(self.words[0]).name == "grok":
             return ""
-        if self.words and Path(self.words[0]).name == "agent-host":
+        if self.words and Path(self.words[0]).name == _GROK_PROGRAM:
             return "" if len(self.words) > 1 and self.words[1] == "agent" else "grok"
         for word in self.words:
             for pattern, name in AGENT_PROCESSES:
@@ -208,7 +209,7 @@ def _grok_tab_chat() -> str | None:
     chat in a tab. An ACP helper's tools carry one too, but the helper stays on its folder's key: its driver is the
     agent process, and that holds no lease vouched() could check the id against."""
     mine = nearest_agent()
-    if mine is None or Path(mine.words[0]).name != "agent-host":
+    if mine is None or Path(mine.words[0]).name != _GROK_PROGRAM:
         return None
     return os.environ.get("CURSOR_CONVERSATION_ID")
 

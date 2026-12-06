@@ -55,22 +55,34 @@ def pane_socket(pane: str) -> Path | None:
     """The socket for that tmux pane, written when the driver started. None when this pane isn't one."""
     path = STATE_DIR / "panes" / pane
     try:
-        sock = Path(path.read_text().strip())
-    except OSError:
+        sock = Path(path.read_text().splitlines()[0].strip())
+    except (OSError, IndexError):
         return None
     return sock if sock.exists() else None
 
 
 def is_driver_pane(pane: str) -> bool:
-    """Whether that tmux pane runs a driver (a Grok helper), by the record its launch wrote and its exit removes.
-    A Grok chat someone started in a pane has none."""
-    return (STATE_DIR / "panes" / pane).exists()
+    """Whether that tmux pane runs a driver (a Grok helper), by the record its launch wrote: the driver named
+    there must still be running. A killed driver leaves its record behind and tmux hands the pane id out again,
+    so the record alone would make a Grok chat later started in that pane look like a helper."""
+    try:
+        lines = (STATE_DIR / "panes" / pane).read_text().splitlines()
+    except OSError:
+        return False
+    if len(lines) < 2:  # written before the pid was kept: believed, as it was then
+        return bool(lines)
+    try:
+        command = Path(f"/proc/{int(lines[1])}/cmdline").read_bytes()
+    except (OSError, ValueError):
+        return False
+    return SCRIPT.name.encode() in command
 
 
-def record_pane_socket(pane: str, sock: Path) -> None:
+def record_pane_socket(pane: str, sock: Path, driver_pid: int) -> None:
+    """Note that pane's driver: its socket on the first line, its pid on the second."""
     dest = STATE_DIR / "panes"
     dest.mkdir(parents=True, exist_ok=True)
-    (dest / pane).write_text(str(sock))
+    (dest / pane).write_text(f"{sock}\n{driver_pid}\n")
 
 
 def forget_pane(pane: str) -> None:

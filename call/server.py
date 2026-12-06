@@ -1599,8 +1599,8 @@ ASKS_TRUST = ("claude", "codex")  # the agents whose trust question a new chat m
 
 def trusted_by(agent: str) -> set[Path]:
     """The folders that agent itself trusts: Claude's list (trusted_folders), Codex's own (its config), the Cursor
-    CLI's markers, Grok's own list. Anything running here can add to the last three, so they only ever say what the agent will do on
-    its own: a trust question is answered for the user only after their own confirm (crew_new)."""
+    CLI's markers, Grok's own list. Anything running here can add to the last three, so they only ever say what
+    the agent will do on its own: a trust question is answered for the user only after their own confirm (crew_new)."""
     if agent == "claude":
         found = trusted_folders(None)
     elif agent == "codex":
@@ -2685,8 +2685,9 @@ def switch_model(target: Speaker, model: dict) -> str:
         os.chmod(aside, settings.stat().st_mode & 0o777)
         aside.replace(settings)
         return ""
-    if target.in_cli_screen:  # its picker, filtered by the model's own name, then Enter on the first match
-        who = target.agent.capitalize()  # the Cursor CLI, or a Grok chat in a tab: the same /model
+    if target.agent == "grok" and target.in_cli_screen:
+        return _switch_grok_model(target, model["id"])
+    if target.agent == "cursor":  # its picker, filtered by the model's own name, then Enter on the first match
         words = []
         for word in model["name"].split():
             if word.lower() in CURSOR_TRIM:
@@ -2697,21 +2698,43 @@ def switch_model(target: Speaker, model: dict) -> str:
         if not words or not terminals.type_line(target.tab, f"/model {name}"):
             return "Couldn't type into it."
         if target.tab.owner != tmux.OWNER:  # a Konsole tab: its screen can't be read back
-            return f"Switched, to {who}'s best match for {name}."
+            return f"Switched, to Cursor's best match for {name}."
         now = ""
         for _ in range(8):  # its status line can take a moment to show the new model
             time.sleep(0.5)
             lines = tmux.out("capture-pane", "-p", "-t", target.tab.address).splitlines()
             if any(line.strip().startswith("Filter:") for line in lines[-30:]):  # no match: its list is open
                 tmux.tmux("send-keys", "-t", target.tab.address, "Escape")
-                return f"{who} has no model called {name}: left as it was."
+                return f"Cursor has no model called {name}: left as it was."
             # The status line, or Grok Build's prompt footer, shows the model now in use
             now = cursor_cli.shown_model(lines)
-            # Grok lists ids ("grok-4.7") and shows names ("Grok 4.7 (high)"): the id's dashes read as spaces
-            if now and any(re.match(re.escape(said) + r"(\s|$)", now, re.I) for said in (name, name.replace("-", " "))):
+            if now and re.match(re.escape(name) + r"(\s|$)", now, re.I):
                 return ""
-        return f"Switched, but {who} picked {now} (its best match for {name})." if now else ""
+        return f"Switched, but Cursor picked {now} (its best match for {name})." if now else ""
     return "Codex switches models only in its own picker: start a new chat with the model instead."
+
+
+def _switch_grok_model(target: Speaker, model_id: str) -> str:
+    """A Grok chat in a tab onto a model of `grok models`, typed as `/model <id>`. Its prompt footer names models
+    its own way ("Grok 4.7 (high)" for grok-4.7), so the id can't be compared with it: the answer says what the
+    footer shows once it has changed ("Switched, …"), or that it still shows the same."""
+    tmux_pane = target.tab.owner == tmux.OWNER  # its screen is read only there
+    before = ""
+    if tmux_pane:
+        before = cursor_cli.shown_model(tmux.out("capture-pane", "-p", "-t", target.tab.address).splitlines())
+    if not desktop().terminals.type_line(target.tab, f"/model {model_id}"):
+        return "Couldn't type into it."
+    if not tmux_pane:
+        return f"Typed /model {model_id} into Grok; its screen can't be read back from that terminal."
+    now = before
+    for _ in range(8):  # the footer can take a moment to show the new model
+        time.sleep(0.5)
+        now = cursor_cli.shown_model(tmux.out("capture-pane", "-p", "-t", target.tab.address).splitlines())
+        if now and now != before:
+            return f"Switched, and Grok now shows {now}."
+    if now:
+        return f"Typed /model {model_id}; Grok still shows {now}."
+    return f"Typed /model {model_id}; I can't see what Grok is on."
 
 
 async def crew_model(request: web.Request) -> web.Response:

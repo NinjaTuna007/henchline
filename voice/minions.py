@@ -292,7 +292,7 @@ def _launch_grok(chain: str, slot: str, boss: Speaker, depth: int, match: Path, 
         why = shown[-1] if shown else "the ACP session never opened"
         print(f"grok started in {match.name} (tmux {tab.address}), but {why}")
         return 1
-    record_pane_socket(tab.address, sock)
+    record_pane_socket(tab.address, sock, tmux.pane_pid(tab))  # the pane's first process is the driver
     return _finish_launch(chain, slot, boss, depth, "grok", match, ask, name, tab, boss_level)
 
 

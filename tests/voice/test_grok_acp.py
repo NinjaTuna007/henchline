@@ -175,7 +175,7 @@ class Protocol(unittest.TestCase):
             grok = self._process("import time; time.sleep(30)", piped=False)
             with mock.patch.object(grok_acp, "STATE_DIR", root):
                 threading.Thread(target=grok_acp._listen, args=(server, prompts, stopped, grok), daemon=True).start()
-                grok_acp.record_pane_socket("%9", sock)
+                grok_acp.record_pane_socket("%9", sock, os.getpid())
                 self.assertEqual(grok_acp.send_prompt("%9", 'say "hi" `now`'), "")
             self.assertEqual(prompts.get(timeout=2), 'say "hi" `now`')
 
@@ -193,11 +193,21 @@ class TabChat(unittest.TestCase):
     def test_a_grok_chat_in_a_tab_is_typed_into_and_a_helper_is_not(self):
         chat = Speaker("grok-1", "grok", "project", Tab("tmux", "%4"))
         helper = Speaker("grok-2", "grok", "project", Tab("tmux", "%5"))
-        grok_acp.record_pane_socket("%5", self.root / "one.sock")
+        driver = subprocess.Popen(["python3", "-c", "import time; time.sleep(30)", grok_acp.SCRIPT.name])
+        self.addCleanup(driver.wait)
+        self.addCleanup(driver.kill)
+        grok_acp.record_pane_socket("%5", self.root / "one.sock", driver.pid)
         self.assertTrue(chat.in_cli_screen)
         self.assertFalse(helper.in_cli_screen)
-        grok_acp.forget_pane("%5")  # the driver exited: that pane is anyone's again
+        driver.kill()
+        driver.wait()  # killed: its record stays, and tmux may give that pane to a Grok chat
         self.assertTrue(helper.in_cli_screen)
+
+    def test_a_record_naming_another_program_is_not_a_driver(self):
+        grok_acp.record_pane_socket("%7", self.root / "one.sock", os.getpid())  # the pid went to something else
+        self.assertFalse(grok_acp.is_driver_pane("%7"))
+        (self.root / "panes" / "%8").write_text(str(self.root / "one.sock"))  # as written before the pid was kept
+        self.assertTrue(grok_acp.is_driver_pane("%8"))
 
     def test_the_cursor_cli_is_one_and_the_editor_and_other_agents_are_not(self):
         self.assertTrue(Speaker("cursor-1", "cursor", "project", Tab("tmux", "%4")).in_cli_screen)

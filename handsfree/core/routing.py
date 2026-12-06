@@ -1128,7 +1128,8 @@ def deliver_words(text: str, heard: Heard, to: Speaker | None = None, urgent: bo
         return Delivery.done("Your earlier words go in first; these follow them.")
     # Not twice within 2 s: a second Escape opens the agent's history picker (Claude) or edits the last message
     # (Codex), and the words would land there. Cursor is steered after the words are typed, not stopped.
-    if urgent and not speaker.in_cli_screen and time.time() - _interrupted.get(tab.address, 0.0) > 2 and desktop().terminals.interrupt(tab):
+    if (urgent and not speaker.in_cli_screen and time.time() - _interrupted.get(tab.address, 0.0) > 2
+            and desktop().terminals.interrupt(tab)):
         _interrupted[tab.address] = time.time()
         log(HANDSFREE_LOG, f"send now: interrupted {speaker.agent} {tab.address} first")
         time.sleep(0.5)  # its prompt back before the words
