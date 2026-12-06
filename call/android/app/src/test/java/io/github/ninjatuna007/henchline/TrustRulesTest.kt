@@ -17,6 +17,6 @@ class TrustRulesTest {
     }
 
     @Test fun onlyTheAgentsWhoseQuestionTheComputerAnswers() {
-        assertEquals(setOf("claude", "codex"), TrustRules.ASKING)  // call/server.py ASKS_TRUST
+        assertEquals(setOf("claude", "codex", "grok"), TrustRules.ASKING)  // call/server.py ASKS_TRUST
     }
 }

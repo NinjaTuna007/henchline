@@ -1997,7 +1997,7 @@ class ShowSheet(
 /** Which folder a new chat's agent doesn't trust yet, from the computer's folder list: pure, for the JVM tests. */
 object TrustRules {
     /** The agents whose trust question the computer answers once the user said yes (call/server.py ASKS_TRUST). */
-    val ASKING = setOf("claude", "codex")
+    val ASKING = setOf("claude", "codex", "grok")
 
     /** Untrusted only when the computer says so for that agent: an older computer sends no map (and asks nothing). */
     fun untrusted(trusted: JSONObject?, agent: String): Boolean = trusted != null && trusted.has(agent) && !trusted.optBoolean(agent)
