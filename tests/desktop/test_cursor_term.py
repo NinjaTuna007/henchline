@@ -92,6 +92,13 @@ class Address(ProcCase):
         self.assertEqual(cursor_term.tab_for(CLAUDE), self.tab)
         self.assertEqual(cursor_term.shells(), [SHELL])
 
+    def test_cursor_running_as_grokbuild(self):
+        self.proc.cursor()
+        self.proc.add(HOST, MAIN, ["/usr/share/cursor/grokbuild --type=utility --lang=en-US"],
+                      exe="/usr/share/cursor/grokbuild",
+                      children=[SHELL])
+        self.assertEqual(cursor_term.tab_for(CLAUDE), self.tab)
+
     def test_a_reused_pid_is_not_that_terminal(self):
         self.proc.cursor()
         self.assertEqual(cursor_term.agent_pid(Tab(cursor_term.OWNER, f"{SHELL}@4999")), 0)

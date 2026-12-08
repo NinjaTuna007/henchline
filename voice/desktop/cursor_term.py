@@ -138,7 +138,10 @@ def is_pty_host(pid: int) -> bool:
         exe = os.readlink(PROC / str(pid) / "exe").removesuffix(" (deleted)")
     except OSError:
         return False
-    return Path(exe).name == "cursor" and b"--type=utility" in _cmdline(pid).split(b"\0")
+    # Cursor 3.33 (2026-12) runs as grokbuild (/usr/share/cursor/cursor links to it), and its utility processes
+    # rewrite their command line as one string with spaces between the words
+    return (Path(exe).name in ("cursor", "grokbuild")
+            and b"--type=utility" in _cmdline(pid).replace(b"\0", b" ").split())
 
 
 def shell_of(pid: int) -> int:
