@@ -56,6 +56,7 @@ from aiohttp import WSMsgType, web
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE.parent), str(HERE.parent / "handsfree/core")]  # voice/, and hands-free's routing
 import routing  # noqa: E402
+import choices  # noqa: E402  (Claude's questions on its screen, answered from the phone)
 from routing import Heard  # noqa: E402
 from voice import phoneasr, phonevoice
 from call.auth import SIGNED  # noqa: E402  (a name only: the signed API itself loads with --api-v1)
@@ -3044,9 +3045,11 @@ async def chat_working(request: web.Request) -> web.Response:
 
 def question_of(target: Speaker) -> dict | None:
     """What a Claude in a terminal waits on the user to answer on its screen, for the chat's question card:
-    {"kind": "permission" (Yes and No answer it from the phone) | "dialog" (only on the laptop), "what": its tool
-    in tool_label's words, "asked": which question (its record's statusUpdatedAt, sent back with the answer),
-    "enter": true in a Cursor terminal, where Yes is Enter on the highlighted choice}. None when it asks nothing."""
+    {"kind": "permission" (Yes and No answer it from the phone) | "choices" (its multiple-choice questions, picked
+    from the phone) | "dialog" (only on the laptop), "what": a permission's tool in tool_label's words,
+    "questions": the choices' questions (choices.claude_choices), "asked": which question (its record's
+    statusUpdatedAt, sent back with the answer), "enter": true in a Cursor terminal, where Yes is Enter on the
+    highlighted choice and questions with several picks are answered on the laptop}. None when it asks nothing."""
     if target.in_editor or not target.tab:
         return None
     from voice import resume
@@ -3056,31 +3059,40 @@ def question_of(target: Speaker) -> dict | None:
     waiting = resume.claude_waiting(pid, record) if record else ""
     if not waiting:
         return None
+    in_cursor = target.tab.owner == cursor_term.OWNER
     if waiting != "permission prompt":
+        questions = choices.claude_choices(target, target.tab)
+        if questions:  # its record read first: a question changed in between is refused as stale, never answered
+            return {"kind": "choices", "questions": questions, "asked": record.get("statusUpdatedAt"),
+                    "enter": in_cursor}
         return {"kind": "dialog", "what": ""}
     return {"kind": "permission", "what": pickup.claude_last_tool(str(record.get("sessionId") or "")),
-            "asked": record.get("statusUpdatedAt"), "enter": target.tab.owner == cursor_term.OWNER}
+            "asked": record.get("statusUpdatedAt"), "enter": in_cursor}
 
 
 async def chat_answer(request: web.Request) -> web.Response:
-    """The chat's question card: the user's Yes or No to the permission prompt on that Claude's screen, pressed
-    there for them (routing.answer_question). Only this route answers one: no message, report or reminder does.
-    {session, "answer": "yes" | "no", "asked": question_of's "asked"} → {"ok": true} or {"note": why not}"""
+    """The chat's question card: the user's Yes or No to the permission prompt on that Claude's screen, or their
+    picks for its multiple-choice questions, pressed there for them (choices.answer_question, answer_choices).
+    Only this route and the user's own words (routing.deliver_words) answer one: no report or reminder does.
+    {session, "answer": "yes" | "no", "asked": question_of's "asked"} or {session, "picks": one list per question
+    of choice numbers (1-based) or typed words, "asked"} → {"ok": true} or {"note": why not}"""
     trusted(request)
     try:
         message = await request.json()
         session, answer, asked = str(message.get("session", "")), str(message.get("answer", "")), message.get("asked")
+        picks = message.get("picks")
     except (ValueError, AttributeError):
         raise web.HTTPBadRequest(text="expected JSON")
-    if answer not in ("yes", "no"):
+    if picks is None and answer not in ("yes", "no"):
         return web.json_response({"note": "Answer yes or no."}, status=400)
     target = next((s for s in recent_speakers() if s.session == session), None)
     if target is None:
         return web.json_response({"note": f"That agent isn't known to {own_name()}."}, status=404)
     if asked is None:  # never a Yes to whichever question is up by then: only to the one the phone showed
         return web.json_response({"note": "That question can't be told apart: answer it on the laptop."}, status=400)
-    why = await asyncio.get_running_loop().run_in_executor(None, routing.answer_question, target, answer == "yes",
-                                                           asked)
+    loop = asyncio.get_running_loop()
+    why = await (loop.run_in_executor(None, choices.answer_choices, target, picks, asked) if picks is not None
+                 else loop.run_in_executor(None, choices.answer_question, target, answer == "yes", asked))
     return web.json_response({"note": why}, status=409) if why else web.json_response({"ok": True})
 
 
@@ -3613,6 +3625,18 @@ def serve(address: str, port: int) -> bool:
 
 REMIND_EVERY = 10.0  # seconds between looks for due reminders
 WORKFLOWS_EVERY = 10.0  # seconds between looks at Claude's workflow runs
+CHOICES_EVERY = 5.0  # seconds between looks for Claude's multiple-choice questions while the user is away
+
+
+def _recent_claudes() -> list[Speaker]:
+    """The Claude chats heard from in the last two days: the ones the server's loops look at."""
+    return [s for s in recent_speakers() if s.agent == "claude" and time.time() - s.at < 2 * 86400]
+
+
+def _text_as(session: str, words: str) -> None:
+    """A text to the phone from that Claude chat (handsfree text --as), as the server's loops send them."""
+    subprocess.run([sys.executable, str(HERE.parent / "handsfree/handsfree.py"), "text", "--as", session, words],
+                   capture_output=True, timeout=30, env={**os.environ, "TALKBACK_AGENT": "claude"})
 
 
 async def watch_workflows(app: web.Application) -> None:
@@ -3623,7 +3647,7 @@ async def watch_workflows(app: web.Application) -> None:
     first = True
     while True:
         try:
-            claudes = [s for s in recent_speakers() if s.agent == "claude" and time.time() - s.at < 2 * 86400]
+            claudes = _recent_claudes()
             looked: set[str] = set()
             for speaker in claudes:
                 for run in await loop.run_in_executor(None, workflows.runs, speaker.session, 2):
@@ -3638,9 +3662,7 @@ async def watch_workflows(app: web.Application) -> None:
                     words = (f"⚙ Workflow {run['name']} {'failed' if now == 'failed' else 'finished'}: "
                              f"{run['done']}/{run['total']} agents done" + (f", {failed} failed" if failed else "")
                              + ". /workflow shows it.")
-                    await loop.run_in_executor(None, lambda w=words, s=speaker.session: subprocess.run(
-                        [sys.executable, str(HERE.parent / "handsfree/handsfree.py"), "text", "--as", s, w],
-                        capture_output=True, timeout=30, env={**os.environ, "TALKBACK_AGENT": "claude"}))
+                    await loop.run_in_executor(None, _text_as, speaker.session, words)
                     log(HANDSFREE_LOG, f"workflow {run['id']} ended ({now}): told the phone")
             for gone in [k for k in seen if k not in looked]:  # no longer among the newest: forgotten
                 del seen[gone]
@@ -3650,6 +3672,42 @@ async def watch_workflows(app: web.Application) -> None:
         except Exception as exc:  # the loop must outlive any one run's files
             log(HANDSFREE_LOG, f"workflows: {exc}")
         await asyncio.sleep(WORKFLOWS_EVERY)
+
+
+async def _text_choices_away(app: web.Application) -> None:
+    """A Claude's multiple-choice questions that come up while the user is Away are texted to the phone once, from
+    that agent, so they know to open its chat's card (the user's design, 2026-12-09). Looked for only while away;
+    ones already up when Away was set are not texted: the user saw them come up."""
+    loop = asyncio.get_running_loop()
+    told: dict[str, object] = {}  # session → the question last seen (its "asked"), texted or not
+    first = True  # the first look after Away was set: what is up then is only noted
+    while True:
+        try:
+            if not AWAY.exists():
+                told.clear()
+                first = True
+            else:
+                for speaker in [s for s in _recent_claudes() if s.tab and not s.in_editor]:
+                    asking = await loop.run_in_executor(None, question_of, speaker)
+                    if not asking or asking["kind"] != "choices":
+                        told.pop(speaker.session, None)
+                        continue
+                    if told.get(speaker.session) == asking["asked"]:
+                        continue
+                    told[speaker.session] = asking["asked"]
+                    if first:
+                        continue
+                    asked, more = asking["questions"][0]["question"], len(asking["questions"]) - 1
+                    words = (f"Claude asks: {asked}" + (f" (and {more} more)" if more else "")
+                             + ". Its chat has the choices.")
+                    await loop.run_in_executor(None, _text_as, speaker.session, words)
+                    log(HANDSFREE_LOG, f"{speaker.session[:24]}: its multiple-choice question texted to the phone")
+                first = False
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # the loop must outlive any one agent's files
+            log(HANDSFREE_LOG, f"choices while away: {exc}")
+        await asyncio.sleep(CHOICES_EVERY)
 
 
 def deliver_reminder(rid: str) -> None:
@@ -3709,15 +3767,18 @@ async def deliver_reminders(app: web.Application) -> None:
 
 
 async def start_watchers(app: web.Application) -> None:
-    """The server's own loops: due reminders delivered, and finished workflow runs told to the phone."""
+    """The server's own loops: due reminders delivered, finished workflow runs and Claude's multiple-choice
+    questions while away told to the phone."""
     await asyncio.get_running_loop().run_in_executor(None, own_name)  # its first lookup (tailscale, ≤2 s) off the loop
     app["reminders"] = asyncio.create_task(deliver_reminders(app))
     app["workflows"] = asyncio.create_task(watch_workflows(app))
+    app["choices"] = asyncio.create_task(_text_choices_away(app))
 
 
 async def stop_watchers(app: web.Application) -> None:
     app["reminders"].cancel()
     app["workflows"].cancel()
+    app["choices"].cancel()
 
 
 async def reminders_list(request: web.Request) -> web.Response:

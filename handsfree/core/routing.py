@@ -965,35 +965,94 @@ def _hold() -> None:
                 stuck.add(item.speaker.session)
 
 
-def answer_question(speaker: Speaker, yes: bool, asked: object) -> str:
-    """The user's Yes or No, from the phone, to the permission prompt on that Claude's screen: "1" (Enter in a
-    Cursor terminal, whose bridge sends no other key: the highlighted choice) for Yes, Escape for No.
-    asked: the question the phone showed (its record's statusUpdatedAt, from question_of); another one up now is
-    not answered. The record is read again just before the key; a question answered on the laptop in the moment
-    between is the accepted race (then Yes types a stray "1", No's Escape stops the tool just allowed).
-    "" when answered, else why not."""
-    from voice import resume
-    tab = speaker.tab
-    if speaker.agent != "claude" or speaker.in_editor or not tab:
-        return "Only a Claude in a terminal can be answered from here."
-    pid = claude_pid(speaker, tab)
-    terminals = desktop().terminals
-    if not pid or terminals.agent_pid(tab) != pid:
-        return "Another program is in that terminal now, so nothing was pressed."
-    record = resume.claude_session(pid)
-    if not record or resume.claude_waiting(pid, record) != "permission prompt":
-        return "Claude isn't asking for permission any more."
-    if record.get("statusUpdatedAt") != asked:
-        return "Claude asks something else now: look again before answering."
-    if not (terminals.approve(tab) if yes else terminals.interrupt(tab)):
-        return "I couldn't press the key in that terminal."
-    log(HANDSFREE_LOG, f"answered claude {pid}'s permission prompt from the phone: {'yes' if yes else 'no'}")
-    for _ in range(20):  # it leaves "waiting" at once; a next question would be a new statusUpdatedAt
-        time.sleep(0.25)
-        now = resume.claude_session(pid)
-        if not now or now.get("status") != "waiting" or now.get("statusUpdatedAt") != record.get("statusUpdatedAt"):
-            return ""
-    return "I pressed it, but Claude still shows the question."
+_read_out: dict[str, object] = {}  # session → the question last said out loud to the user (its statusUpdatedAt)
+# Words around a spoken pick that don't change it ("the second one, please")
+_FILLER = frozenset("the a an option number choice please and i ill id pick choose take go with want lets let say "
+                    "ok okay um uh just".split())
+_SPOKEN_NUMBERS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7,
+                   "first": 1, "second": 2, "third": 3, "fourth": 4, "fifth": 5, "sixth": 6, "seventh": 7}
+_ORDINALS = ("first", "second", "third", "fourth", "fifth", "sixth", "seventh", "last")
+
+
+def _said_words(words: str) -> list[str]:
+    """Words as compared for a spoken pick: lower case, letters and digits, without a tone mark's [tone: …]."""
+    return re.findall(r"[a-z0-9]+", re.sub(r"\[[^\]]*\]", " ", words).lower().replace("'", ""))
+
+
+def _spoken_picks(words: str, questions: list[dict]) -> list[list[int]] | None:
+    """What the user's words pick, when they clearly pick, as answer_choices' picks: one question only, and the
+    words name its choices (a label, "the second one", "option 2", "last") with nothing else but filler around
+    them ("Green, please"). One choice for a pick-one question, one or more for a pick-several one. None
+    otherwise: those words are for Claude, not an answer."""
+    if len(questions) != 1:
+        return None
+    options = questions[0]["options"]
+    labels = sorted(((_said_words(o["label"]), n) for n, o in enumerate(options, 1)), key=lambda kept: -len(kept[0]))
+    said, chosen, at = _said_words(words), [], 0
+    while at < len(said):
+        label = next(((len(spoken), n) for spoken, n in labels if spoken and said[at:at + len(spoken)] == spoken), None)
+        if label:
+            chosen.append(label[1])
+            at += label[0]
+            continue
+        word = said[at]
+        if word == "last" or word in _SPOKEN_NUMBERS or word.isdigit():
+            chosen.append(len(options) if word == "last" else _SPOKEN_NUMBERS.get(word) or int(word))
+            # "the first one": the "one" names no choice of its own
+            at += 2 if word in _ORDINALS and said[at + 1:at + 2] == ["one"] else 1
+        elif word in _FILLER:
+            at += 1
+        else:
+            return None
+    picked = sorted(set(chosen))
+    if not picked or any(not 1 <= n <= len(options) for n in picked):
+        return None
+    if not questions[0]["multiSelect"] and len(picked) != 1:
+        return None
+    return [picked]
+
+
+def _spoken_question(questions: list[dict]) -> str:
+    """Claude's questions said out loud, for a user who can't see its screen."""
+    def choices(question: dict) -> str:
+        labels = [f"{n}, {o['label']}" for n, o in enumerate(question["options"], 1)]
+        return "; ".join(labels[:-1]) + f"; or {labels[-1]}" if len(labels) > 1 else labels[0]
+    if len(questions) == 1:
+        question = questions[0]["question"]
+        return (f"Claude asks: {question}{'' if question.endswith(('?', '.', '!')) else '.'} "
+                f"{'You can pick several of' if questions[0]['multiSelect'] else 'The choices are'} "
+                f"{choices(questions[0])}. Say which; anything else you say goes to Claude to chat about it. "
+                "I didn't pass on what you just said.")
+    return (f"Claude asks {len(questions)} questions. "
+            + " ".join(f"{q['header'] or q['question']}: {choices(q)}." for q in questions)
+            + " Answer them on the phone or the laptop; anything else you say goes to Claude to chat about them. "
+              "I didn't pass on what you just said.")
+
+
+def _answer_by_words(speaker: Speaker, questions: list[dict], asked: object, words: dict) -> Delivery:
+    """The user's words for a Claude showing its multiple-choice questions (the user's design, 2026-12-09): words
+    that clearly pick answer them (_spoken_picks). Else, spoken words for questions not yet said out loud get them
+    said, and are not passed on; any other words go in through "Chat about this", which ends the questions, then
+    typed as a message. words: deliver_words' arguments, for that message."""
+    from choices import answer_choices
+    picks = _spoken_picks(words["text"], questions)
+    if picks:
+        why = answer_choices(speaker, picks, asked)
+        if why:
+            return refuse(Refusal.AGENT_ASKING, why)
+        note = "Answered Claude: " + ", ".join(questions[0]["options"][n - 1]["label"] for n in picks[0]) + "."
+        if not (AWAY.exists() and not in_call()):
+            say(note)
+        return Delivery.done(note)
+    # Typed words come from someone looking at the question on the phone's card: said out loud only to a voice
+    if words["heard"] not in (*PHONE, Heard.TYPED) and _read_out.get(speaker.session) != asked:
+        _read_out[speaker.session] = asked
+        return refuse(Refusal.AGENT_ASKING, _spoken_question(questions))
+    why = answer_choices(speaker, [[len(questions[0]["options"]) + 2]], asked)
+    if why:
+        return refuse(Refusal.AGENT_ASKING, why)
+    log(HANDSFREE_LOG, f"{speaker.session[:24]}: its question ended with Chat about this, for the user's words")
+    return deliver_words(**words, hold=False)
 
 
 def deliver_words(text: str, heard: Heard, to: Speaker | None = None, urgent: bool = False,
@@ -1115,6 +1174,14 @@ def deliver_words(text: str, heard: Heard, to: Speaker | None = None, urgent: bo
         log(HANDSFREE_LOG, f"claude in {tab.address} is asking on its screen: not typed")
         if quiet or sender is not None or not hold:  # a reminder or a report never waits to go in after an answer
             return refuse(Refusal.AGENT_ASKING, asking, quiet)
+        from choices import claude_choices
+        from voice import resume
+        # Its record read first: a question changed before its questions are read is refused as stale by
+        # answer_choices, never answered with picks made from the other one's labels
+        asked = (resume.claude_session(claude_pid(speaker, tab)) or {}).get("statusUpdatedAt")
+        if questions := claude_choices(speaker, tab):  # the words answer them, or go in as a chat; never held
+            return _answer_by_words(speaker, questions, asked, dict(
+                text=text, heard=heard, to=speaker, urgent=False, extra=extra, before=before, ear=ear, said_at=said_at))
         # Never "send now" once answered: its Escape would stop the tool the user just allowed
         held(Held(speaker, time.time(), dict(text=text, heard=heard, to=speaker, urgent=False, extra=extra,
                                                 before=before, ear=ear, said_at=said_at)))

@@ -190,7 +190,7 @@ class Caller(ProcCase):
         inner = self.inner()
         terminals = CursorTerminals(inner)
         terminals.type_line(Tab(":1.83", "/Sessions/1"), "hi", again=True)
-        inner.type_line.assert_called_once_with(Tab(":1.83", "/Sessions/1"), "hi", again=True, taken=None)
+        inner.type_line.assert_called_once_with(Tab(":1.83", "/Sessions/1"), "hi", again=True, taken=None, enter=True)
 
 
 class FindRunning(ProcCase):

@@ -50,11 +50,11 @@ class AnyTerminal(Terminals):
         foreground = foreground_on(tab.address)
         return bool(foreground) and any(p.agent for p in [process(foreground)] if p)
 
-    def type_line(self, tab: Tab, text: str, again: bool = False, taken=None) -> bool:
+    def type_line(self, tab: Tab, text: str, again: bool = False, taken=None, enter: bool = True) -> bool:
         """Into the terminal's window: paste (Ctrl+Shift+V, as most terminals take it), then Enter. A second
         Enter (the Cursor CLI's steer) needs the window focused, so it is not sent from here."""
         del again, taken
-        return self.desktop.paste_into(tab.owner, text, ("ctrl", "shift", "v"), ("return",))
+        return self.desktop.paste_into(tab.owner, text, ("ctrl", "shift", "v"), *([("return",)] if enter else []))
 
     def only_a_shell(self, window: Window) -> bool:
         try:

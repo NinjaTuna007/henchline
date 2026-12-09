@@ -2147,22 +2147,28 @@ class MainActivity : Activity() {
 
     // --- Claude's question: a permission prompt on its screen, answered here with Yes or No ----------------------
     // The words typed meanwhile wait on the laptop and go in once it is answered, here or there. Only this card
-    // answers it: no message is ever typed into the prompt.
+    // answers it: no message is ever typed into the prompt. Its multiple-choice questions get a form instead: each
+    // question's choices (ticks for several picks), its own "Type something" box, and Submit; a message meanwhile
+    // that names a choice answers a single question, any other goes to Claude through its "Chat about this".
 
     private var questionRow: View? = null
     private var questionTitle: TextView? = null
     private var questionChoices: LinearLayout? = null
+    private var questionForm: ChoicesCard? = null
     private var answering = false
     private var questionAsked: Any? = null  // which question the card shows: sent back, so a Yes never answers another
+    private var formAsked: Any? = null  // the question the form was built for: the user's picks kept until another
 
     private fun showQuestion(asking: JSONObject?) {
         if (asking == null) {
             questionRow?.let { (it.parent as? android.view.ViewGroup)?.removeView(it) }
-            questionRow = null; answering = false
+            questionRow = null; answering = false; formAsked = null
             return
         }
         // Yes and No only for a question it names (asked): another is answered on the laptop
         val permission = asking.optString("kind") == "permission" && !asking.isNull("asked")
+        val questions = asking.optJSONArray("questions")?.takeIf {
+            asking.optString("kind") == "choices" && !asking.isNull("asked") && it.length() > 0 }
         if (questionRow == null) {
             val card = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
@@ -2174,6 +2180,9 @@ class MainActivity : Activity() {
             questionChoices = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.END }
             card.addView(questionChoices, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
+            questionForm = ChoicesCard(this) { picks -> answerChoices(picks) }
+            card.addView(questionForm!!.view, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT))
             questionRow = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL; gravity = Gravity.START or Gravity.BOTTOM
                 setPadding(0, dp(4), 0, dp(4))
@@ -2187,11 +2196,23 @@ class MainActivity : Activity() {
         val title = if (permission) "Asks your permission" + (if (what.isEmpty()) "" else ": $what") +
             "\nYour messages wait up to 10 minutes for your answer." +
             (if (asking.optBoolean("enter")) "\nYes picks the choice highlighted on its screen." else "")
+        else if (questions != null)
+            (if (questions.length() == 1) "Asks you" else "Asks you ${questions.length()} questions") +
+            ". A message that only names a choice answers a single question; any other message goes to Claude " +
+            "to chat about it instead."
         else "Waits for your answer to a question on ${HostPush.computerName(this)}'s screen. " +
             "Your messages wait up to 10 minutes for it."
         if (questionTitle?.text?.toString() != title) {
             questionTitle?.text = title
             questionRow?.contentDescription = title
+        }
+        val form = questionForm!!.view
+        if (questions == null) {
+            form.visibility = View.GONE; formAsked = null
+        } else if (formAsked != questionAsked || form.visibility != View.VISIBLE) {
+            formAsked = questionAsked
+            questionForm!!.show(questions, inCursorTerminal = asking.optBoolean("enter"))
+            form.visibility = View.VISIBLE
         }
         val choices = questionChoices!!
         if (!permission) choices.visibility = View.GONE
@@ -2221,15 +2242,26 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun answerChoices(picks: JSONArray) = postAnswer(JSONObject().put("picks", picks))
+
     private fun answerQuestion(answer: String) {
+        val buttons = { on: Boolean ->
+            questionChoices?.let { c -> for (i in 0 until c.childCount) c.getChildAt(i).isEnabled = on }
+        }
+        postAnswer(JSONObject().put("answer", answer), sending = { buttons(false) }, back = { buttons(true) })
+    }
+
+    /** The card's answer (a Yes or No, or the choices' picks) to the question it shows, once at a time: the card
+     *  goes once it is taken, else the laptop's reason shows. sending and back run around the request. */
+    private fun postAnswer(body: JSONObject, sending: () -> Unit = {}, back: () -> Unit = {}) {
         val session = current.ifEmpty { return }
         val asked = questionAsked ?: return
         if (answering) return
         answering = true
-        questionChoices?.let { c -> for (i in 0 until c.childCount) c.getChildAt(i).isEnabled = false }
-        ask("/chat/answer", JSONObject().put("session", session).put("answer", answer).put("asked", asked)) { reply ->
+        sending()
+        ask("/chat/answer", body.put("session", session).put("asked", asked)) { reply ->
             answering = false
-            questionChoices?.let { c -> for (i in 0 until c.childCount) c.getChildAt(i).isEnabled = true }
+            back()
             if (reply.optBoolean("ok")) {
                 if (session == current) showQuestion(null)
                 pollWorking()

@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest import mock
 
 from tests import sandbox  # first: a throwaway HOME
+import choices
 import routing
 from routing import Meaning
 from voice.desktop import Tab
@@ -821,18 +822,18 @@ class AnsweringFromThePhone(unittest.TestCase):
         speaker = routing.Speaker("claude-q", "claude", "henchline", Tab("tmux", "%1"), pid=4242, born=7)
         terms = mock.Mock()
         terms.agent_pid.return_value = in_tab
-        terms.approve.return_value = terms.interrupt.return_value = True
+        terms.press_keys.return_value = terms.interrupt.return_value = True
         records = iter([record, {"status": "busy"}])
         with mock.patch.object(routing, "started", return_value=7), \
                 mock.patch.object(routing, "desktop", return_value=mock.Mock(terminals=terms)), \
                 mock.patch("voice.resume.claude_session", side_effect=lambda pid: next(records, record)), \
-                mock.patch.object(routing.time, "sleep"):
-            return routing.answer_question(speaker, yes, asked), terms
+                mock.patch.object(choices.time, "sleep"):
+            return choices.answer_question(speaker, yes, asked), terms
 
     def test_yes_is_its_first_choice_and_no_is_escape(self):
         why, terms = self.answer(self.ASKING)
         self.assertEqual(why, "")
-        terms.approve.assert_called_once()
+        terms.press_keys.assert_called_once()
         terms.interrupt.assert_not_called()
         why, terms = self.answer(self.ASKING, yes=False)
         self.assertEqual(why, "")
@@ -844,7 +845,7 @@ class AnsweringFromThePhone(unittest.TestCase):
                                              (self.ASKING, 999, 1, "Another program")):
             why, terms = self.answer(record, in_tab=in_tab, asked=asked)
             self.assertIn(words, why)
-            terms.approve.assert_not_called()
+            terms.press_keys.assert_not_called()
             terms.interrupt.assert_not_called()
 
 

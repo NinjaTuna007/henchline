@@ -528,9 +528,10 @@ def why_not(tab: Tab) -> str:
     return _why.get((threading.get_ident(), tab.address), "") if tab else ""
 
 
-def type_line(tab: Tab, text: str, again: bool = False, taken=None) -> bool:
-    """The words, then Enter, through the bridge of the window that shows that terminal. again: Enter again a few
-    times after (the Cursor CLI's steer), until `taken` says its log has the words, each Enter checked the same way."""
+def type_line(tab: Tab, text: str, again: bool = False, taken=None, enter: bool = True) -> bool:
+    """The words, then Enter (unless enter is False), through the bridge of the window that shows that terminal.
+    again: Enter again a few times after (the Cursor CLI's steer), until `taken` says its log has the words, each
+    Enter checked the same way."""
     _why.pop((threading.get_ident(), tab.address), None)
     front, agent = front_of(tab)
     if not agent:
@@ -542,7 +543,7 @@ def type_line(tab: Tab, text: str, again: bool = False, taken=None) -> bool:
         return _refused(tab, why)
     from voice.desktop.cursor_bridge import ask_note
     check = _check(tab, front, agent)
-    request = {"type": {**check, "text": typeable(text), "enter": True}}
+    request = {"type": {**check, "text": typeable(text), "enter": enter}}
     if len(json.dumps(request).encode()) + 1 > MOST_LINE:
         return _refused(tab, "that message is too long to type into a terminal")
     said = ask_note(note, request, wait=15)
@@ -576,9 +577,12 @@ def interrupt(tab: Tab) -> bool:
     return bool(said and said.get("ok"))
 
 
-def approve(tab: Tab) -> bool:
-    """Enter, with the same checks: the bridge sends no other single key, and Enter picks the highlighted choice,
-    which is "1. Yes" unless someone moved it on the laptop. Never reloads a window."""
+def press_keys(tab: Tab, keys: str) -> bool:
+    """Enter, with the same checks, for the keys "1" or "\r" alone: the bridge sends no other single key, and Enter
+    picks the highlighted choice, which is the first ("1. Yes", "1. Submit answers") on a question just shown,
+    unless someone moved it on the laptop. Any other keys: False, nothing sent. Never reloads a window."""
+    if keys not in ("1", "\r"):
+        return False
     front, agent = front_of(tab)
     if not agent or reading(tab, front, agent):
         return False
@@ -928,10 +932,10 @@ class CursorTerminals(Terminals):
     def agent_running(self, tab: Tab) -> bool:
         return agent_pid(tab) > 0 if tab.owner == OWNER else self.inner.agent_running(tab)
 
-    def type_line(self, tab: Tab, text: str, again: bool = False, taken=None) -> bool:
+    def type_line(self, tab: Tab, text: str, again: bool = False, taken=None, enter: bool = True) -> bool:
         if tab.owner == OWNER:
-            return type_line(tab, text, again=again, taken=taken)
-        return self.inner.type_line(tab, text, again=again, taken=taken)
+            return type_line(tab, text, again=again, taken=taken, enter=enter)
+        return self.inner.type_line(tab, text, again=again, taken=taken, enter=enter)
 
     def only_a_shell(self, window: Window) -> bool:
         return self.inner.only_a_shell(window)
@@ -939,8 +943,8 @@ class CursorTerminals(Terminals):
     def interrupt(self, tab: Tab) -> bool:
         return interrupt(tab) if tab.owner == OWNER else self.inner.interrupt(tab)
 
-    def approve(self, tab: Tab) -> bool:
-        return approve(tab) if tab.owner == OWNER else self.inner.approve(tab)
+    def press_keys(self, tab: Tab, keys: str) -> bool:
+        return press_keys(tab, keys) if tab.owner == OWNER else self.inner.press_keys(tab, keys)
 
     def agent_pid(self, tab: Tab) -> int:
         return agent_pid(tab) if tab.owner == OWNER else self.inner.agent_pid(tab)

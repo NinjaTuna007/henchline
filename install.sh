@@ -181,7 +181,7 @@ install_handsfree() {  # the call needs it too: once is enough
 install_call() {
   install_handsfree  # a call is hands-free with the phone as mic and speaker
   if command -v claude >/dev/null; then  # the terminal side of a Claude Code conversation, in the call's chat
-    "$root/call/hooks/claude_hooks.py" add && say "Claude Code: hooks show your terminal prompts and its replies in a call's chat"
+    "$root/call/hooks/claude_hooks.py" add && say "Claude Code: hooks show your terminal prompts and its replies in a call's chat, and its multiple-choice questions on the phone"
   fi
   pip_install call
   # the phone's own voice (Piper Jenny, ~64 MB, hash pinned in voice/phonevoice.py): the laptop serves it, so the

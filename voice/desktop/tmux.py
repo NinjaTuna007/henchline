@@ -19,7 +19,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from voice.agents import process
-from voice.desktop import Tab, Terminals, Window, typeable
+from voice.desktop import KEY_SETTLE, Tab, Terminals, Window, typeable
 
 OWNER = "tmux"
 SESSION = "henchline"  # where the phone's new chats run: `tmux attach -t henchline`
@@ -521,9 +521,9 @@ class WithTmux(Terminals):
         pid = pane_pid(tab)
         return pid > 0 and agent_in(pid) > 0
 
-    def type_line(self, tab: Tab, text: str, again: bool = False, taken=None) -> bool:
+    def type_line(self, tab: Tab, text: str, again: bool = False, taken=None, enter: bool = True) -> bool:
         if tab.owner != OWNER:
-            return self.inner.type_line(tab, text, again=again, taken=taken)
+            return self.inner.type_line(tab, text, again=again, taken=taken, enter=enter)
         # Through a paste buffer from stdin: the words are never tmux arguments, so a leading "-" or a trailing ";"
         # (tmux's command separator) can't be read as tmux's own, and a newline doesn't send early
         # Control characters gone first: an ESC[201~ in the words would end the paste early and type the rest as keys
@@ -533,6 +533,8 @@ class WithTmux(Terminals):
         if not pasted or pasted.returncode != 0:
             tmux("delete-buffer", "-b", buffer)
             return False
+        if not enter:
+            return True
         time.sleep(TYPE_PAUSE)
         entered = tmux("send-keys", "-t", tab.address, "Enter")
         if not (entered and entered.returncode == 0):
@@ -561,12 +563,18 @@ class WithTmux(Terminals):
         done = tmux("send-keys", "-t", tab.address, "Escape")
         return bool(done and done.returncode == 0)
 
-    def approve(self, tab: Tab) -> bool:
+    def press_keys(self, tab: Tab, keys: str) -> bool:
         if tab.owner != OWNER:
-            return self.inner.approve(tab)
-        # The key "1", which picks "1. Yes" wherever the highlight is (a pasted "1" is ignored there: measured)
-        done = tmux("send-keys", "-t", tab.address, "-l", "1")
-        return bool(done and done.returncode == 0)
+            return self.inner.press_keys(tab, keys)
+        # Typed keys: "1" picks "1. Yes" wherever the highlight is (a pasted "1" is ignored there: measured), and
+        # Claude's choices take a digit per pick, Tab and Enter the same way
+        for number, key in enumerate(keys):
+            if number:
+                time.sleep(KEY_SETTLE)
+            done = tmux("send-keys", "-t", tab.address, *({"\t": ["Tab"], "\r": ["Enter"]}.get(key) or ["-l", key]))
+            if not (done and done.returncode == 0):
+                return False
+        return True
 
     def agent_pid(self, tab: Tab) -> int:
         if tab.owner != OWNER:

@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Add or remove call/hooks/mirror.py as a Claude Code hook in ~/.claude/settings.json (install.sh call does this).
+"""Add or remove Henchline's Claude Code hooks in ~/.claude/settings.json (install.sh call does this):
+call/hooks/mirror.py for a call's chat, and call/hooks/choices.sh, which keeps Claude's multiple-choice questions
+for the phone.
 
     call/hooks/claude_hooks.py add | remove
 
@@ -11,9 +13,11 @@ from pathlib import Path
 
 SETTINGS = Path.home() / ".claude/settings.json"
 MIRROR = str(Path(__file__).resolve().parent / "mirror.sh")
+CHOICES = str(Path(__file__).resolve().parent / "choices.sh")
 # What earlier versions added, taken out on add and remove: before call/hooks/, the hook lived in call/
 OLD = tuple(str(Path(__file__).resolve().parents[1] / name) for name in ("mirror.sh", "mirror.py"))
-EVENTS = ("UserPromptSubmit", "Stop")
+# Each event's group of this repository's hooks: its matcher ("" for none) and command
+EVENTS = {"UserPromptSubmit": ("", MIRROR), "Stop": ("", MIRROR), "PreToolUse": ("AskUserQuestion", CHOICES)}
 
 
 def main() -> int:
@@ -22,11 +26,12 @@ def main() -> int:
         return 1
     settings = json.loads(SETTINGS.read_text()) if SETTINGS.exists() else {}
     hooks = settings.setdefault("hooks", {})
-    for event in EVENTS:
+    for event, (matcher, command) in EVENTS.items():
         kept = [group for group in hooks.get(event, [])
-                if not any(h.get("command") in (MIRROR, *OLD) for h in group.get("hooks", []))]
+                if not any(h.get("command") in (MIRROR, CHOICES, *OLD) for h in group.get("hooks", []))]
         if sys.argv[1] == "add":
-            kept.append({"hooks": [{"type": "command", "command": MIRROR, "timeout": 5}]})
+            kept.append({**({"matcher": matcher} if matcher else {}),
+                         "hooks": [{"type": "command", "command": command, "timeout": 5}]})
         if kept:
             hooks[event] = kept
         else:
@@ -36,7 +41,7 @@ def main() -> int:
     target = SETTINGS.resolve()  # a linked settings file stays linked: its target is what changes
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp = target.with_name(target.name + ".tmp")
-    tmp.write_text(json.dumps(settings, indent=2) + "\n")
+    tmp.write_text(json.dumps(settings, indent=2, ensure_ascii=False) + "\n")  # its own text kept as written
     if target.exists():
         tmp.chmod(target.stat().st_mode & 0o777)  # it can hold tokens: as private as it was
     tmp.replace(target)

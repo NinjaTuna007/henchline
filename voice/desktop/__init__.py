@@ -91,8 +91,8 @@ class Terminals(ABC):
         """Is an agent the tab's foreground program (not a bare shell that would run typed words)?"""
 
     @abstractmethod
-    def type_line(self, tab: Tab, text: str) -> bool:
-        """Type the text into the tab, then Enter."""
+    def type_line(self, tab: Tab, text: str, enter: bool = True) -> bool:
+        """Type the text into the tab, then Enter (none when enter is False: words left in a box on its screen)."""
 
     @abstractmethod
     def only_a_shell(self, window: Window) -> bool:
@@ -103,9 +103,11 @@ class Terminals(ABC):
         can't be sent a key without its window in front says no."""
         return False
 
-    def approve(self, tab: Tab) -> bool:
-        """Answer the question on the agent's screen with its first choice, "1. Yes" (the phone's Yes to Claude's
-        permission prompt; its No is interrupt's Escape). A terminal that can't send a key this way says no."""
+    def press_keys(self, tab: Tab, keys: str) -> bool:
+        """Type keys into the tab, one at a time with KEY_SETTLE between, as answering a question on the agent's
+        screen takes: a choice's digit, "\t" (Tab) or "\r" (Enter). "1" is Claude's "1. Yes" (the phone's Yes to
+        its permission prompt; its No is interrupt's Escape). A terminal that can't send those keys this way says
+        no, before sending any."""
         return False
 
     def agent_pid(self, tab: Tab) -> int:

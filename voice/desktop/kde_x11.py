@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 
 from voice.agents import CLAUDE_DAEMON, SHELLS, ancestors, cmdline_has, comm, nearest_agent, process
-from voice.desktop import Tab, Window, typeable
+from voice.desktop import KEY_SETTLE, Tab, Window, typeable
 from voice.desktop.generic_x11 import AnyTerminal, GenericX11
 
 KLIPPER = ("org.kde.klipper", "/klipper")
@@ -88,9 +88,9 @@ class Konsole(AnyTerminal):
         foreground = qdbus(tab.owner, tab.address, "foregroundProcessId")
         return foreground.isdigit() and any(p.agent for p in [process(int(foreground))] if p)
 
-    def type_line(self, tab: Tab, text: str, again: bool = False, taken=None) -> bool:
+    def type_line(self, tab: Tab, text: str, again: bool = False, taken=None, enter: bool = True) -> bool:
         # Plain keys, no paste around them: a carriage return in the words would submit early, so none get through
-        for chunk in (typeable(text, raw=True), "\r"):
+        for chunk in (typeable(text, raw=True), *(["\r"] if enter else [])):
             if not qdbus_ok(tab.owner, tab.address, "sendText", chunk):
                 return False
             time.sleep(TYPE_PAUSE)
@@ -105,9 +105,14 @@ class Konsole(AnyTerminal):
         """Escape, sent to the tab as Konsole sends text: no window raised, no key pressed."""
         return qdbus_ok(tab.owner, tab.address, "sendText", "\x1b")
 
-    def approve(self, tab: Tab) -> bool:
-        """The key "1" ("1. Yes"), sent the same way."""
-        return qdbus_ok(tab.owner, tab.address, "sendText", "1")
+    def press_keys(self, tab: Tab, keys: str) -> bool:
+        """The keys, sent the same way, one at a time."""
+        for number, key in enumerate(keys):
+            if number:
+                time.sleep(KEY_SETTLE)
+            if not qdbus_ok(tab.owner, tab.address, "sendText", key):
+                return False
+        return True
 
     def only_a_shell(self, window: Window) -> bool:
         if not window.is_app("konsole"):
