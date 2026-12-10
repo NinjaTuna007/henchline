@@ -27,4 +27,6 @@ The wake word and a trailing "over" are confirmed by Whistle (Cactus Compute, Ap
 
 The wake word is a personal detector: `handsfree/tools/wakeword_collect.py` records you at a few spots around the house, `handsfree/tools/wakeword_train.py` fits it on openWakeWord embeddings (`pip install --user --no-deps openwakeword`; its TFLite dependency has no Python 3.12 build), and Whistle (else Whisper) confirms each candidate on just those two seconds.
 
+An agent can start a helper of its own with `handsfree deploy --agent AGENT --folder PATH --ask "…"`, or through one of your own launchers with `--launcher NAME` in place of `--agent` ([call/android/README.md](../call/android/README.md#your-own-launchers)). A helper never gets more permissions than the agent that started it: a launcher whose own words would give it more is refused, and a Grok helper can't go through a launcher.
+
 Log: `~/.local/state/ptt/handsfree.log` (events, no words)

@@ -16,6 +16,7 @@ from pathlib import Path
 
 from voice import chains
 from voice.desktop import Tab
+from voice.launchers import Launcher, read_launchers
 from voice.state import HANDSFREE_LOG, SPEAKERS, Speaker, log, recent_speakers
 
 AGENTS = ("claude", "cursor", "codex", "grok")
@@ -39,13 +40,21 @@ def _routing():
     return routing
 
 
-def _deploy_args(args: list[str]) -> tuple[str, str, str, str]:
-    agent, folder, name = "", "", ""
+_USAGE = ('usage: handsfree deploy --agent claude|cursor|codex|grok | --launcher NAME --folder PATH [--name LABEL] '
+         '--ask "words"')
+
+
+def _deploy_args(args: list[str]) -> tuple[str, str, str, str, str]:
+    """(agent, folder, ask, name, launcher) as given; "" for each one not given."""
+    agent, folder, name, launcher = "", "", "", ""
     ask: list[str] = []
     index = 0
     while index < len(args):
         if args[index] == "--agent" and index + 1 < len(args):
             agent = args[index + 1]
+            index += 2
+        elif args[index] == "--launcher" and index + 1 < len(args):
+            launcher = args[index + 1]
             index += 2
         elif args[index] == "--folder" and index + 1 < len(args):
             folder = args[index + 1]
@@ -58,7 +67,7 @@ def _deploy_args(args: list[str]) -> tuple[str, str, str, str]:
             break
         else:
             index += 1
-    return agent, folder, " ".join(ask).strip(), name
+    return agent, folder, " ".join(ask).strip(), name, launcher
 
 
 def _name_refused(name: str) -> str:
@@ -135,10 +144,28 @@ def _pane(speaker: Speaker) -> str:
 
 
 def deploy(args: list[str], caller) -> int:
-    """Start a child in a new tmux pane and type the ask. The caller is the boss."""
-    agent, folder, ask, name = _deploy_args(args)
+    """Start a child in a new tmux pane and type the ask. The caller is the boss. --launcher NAME starts it through
+    the user's own launcher (voice/launchers.py), as that launcher's agent."""
+    agent, folder, ask, name, named = _deploy_args(args)
+    if agent and named:
+        print("not started: give --agent or --launcher, not both: a launcher brings its own agent")
+        return 1
+    launcher = None
+    if named:  # read now: a file added or changed since needs no restart
+        offered, skipped = read_launchers()
+        launcher = next((one for one in offered if one.name == named), None)
+        if launcher is None:
+            why = skipped.get(f"{named}.json")
+            print(f"not started: {named} isn't a launcher here" + (f": {why}" if why else "")
+                  + " (python -m voice.launchers lists them)")
+            return 1
+        agent = launcher.agent
+        if agent == "grok":  # its helper is Henchline's ACP driver, not the grok program a launcher would run
+            print("not started: a grok helper runs through Henchline's own driver, so it can't start through a "
+                  "launcher. Deploy --agent grok, or a launcher of another agent.")
+            return 1
     if agent not in AGENTS or not folder or not ask:
-        print('usage: handsfree deploy --agent claude|cursor|codex|grok --folder PATH [--name LABEL] --ask "words"')
+        print(_USAGE)
         return 1
     if refused := _name_refused(name):
         print(refused)
@@ -160,7 +187,7 @@ def deploy(args: list[str], caller) -> int:
         return 1
     launched = False
     try:
-        launched = _launch(chain, slot, boss, depth, agent, folder, ask, name) == 0
+        launched = _launch(chain, slot, boss, depth, agent, folder, ask, name, launcher) == 0
     finally:
         if not launched:
             chains.release(chain, slot)
@@ -210,8 +237,9 @@ OLD_BRIDGE = ("note: your Cursor window runs an older Henchline bridge. Reports 
 
 
 def _launch(chain: str, slot: str, boss: Speaker, depth: int, agent: str, folder: str, ask: str,
-            name: str = "") -> int:
-    """Start the child in its reserved slot; 0 once its launch line (which takes over the slot) is written."""
+            name: str = "", launcher: Launcher | None = None) -> int:
+    """Start the child in its reserved slot; 0 once its launch line (which takes over the slot) is written.
+    launcher: started through it, with the child's flags after its command, never with more than the boss has."""
     from voice.desktop import tmux
     server = _server()
     match = _folder(folder, _trusted(agent, server))
@@ -235,21 +263,34 @@ def _launch(chain: str, slot: str, boss: Speaker, depth: int, agent: str, folder
             print(f"not started: Cursor's settings run every command without asking, and this agent asks first, so a "
                   f"{agent} helper would get more than you have. Deploy claude or codex instead.")
         return 1
+    if launcher:
+        own, said = permissions.launcher_level(launcher)
+        if own > boss_level:
+            print(f"not started: {launcher.name}'s own words ({' '.join(said)}) would let a helper do more "
+                  "without asking than you may.")
+            return 1
     if not _reports_reach(boss):  # still started: the helper's work stands, only its reports may be refused
         print(UNREACHABLE)
     elif _old_bridge(boss):
         print(OLD_BRIDGE)
     if agent == "grok":
         return _launch_grok(chain, slot, boss, depth, match, ask, name, boss_level, flags or [])
-    tab = tmux.start(agent, match, flags=flags)
+    tab = tmux.start(agent, match, flags=flags, launcher=launcher)
+    who = f"{agent} through {launcher.name}" if launcher else agent
     if not tab:
-        print(f"{agent} didn't start")
+        print(f"{who} didn't start")
         return 1
     # Never answered here: a folder the agent trusts asks nothing. If its question shows anyway, the ask would be
     # typed into it (Codex's default answer is yes), so the child is closed instead. Claude's is looked for once
     # its box is drawn; Codex's may take a moment to come.
     if agent in ("claude", "cursor"):  # the layouts read here; Codex would only wait out the timeout
         tmux.composer_ready(tab)
+    if launcher:  # one that died says why; one that never ran the agent is closed, its slot freed below
+        failed = tmux.launcher_failure(tab, launcher, desktop().terminals.agent_running(tab))
+        if failed:
+            tmux.end(tab)
+            print(f"not started: {failed}")
+            return 1
     if _trust_question_up(tab, agent, 4.0 if agent == "codex" else 0.0):
         tmux.end(tab)
         print(f"not started: {agent} asked whether to trust {match.name}, and a deploy never answers that")
@@ -261,7 +302,7 @@ def _launch(chain: str, slot: str, boss: Speaker, depth: int, agent: str, folder
         tmux.end(tab)
         print(f"{agent} started in {match.name} (tmux {tab.address}), but the ask was not typed")
         return 1
-    return _finish_launch(chain, slot, boss, depth, agent, match, ask, name, tab, boss_level)
+    return _finish_launch(chain, slot, boss, depth, agent, match, ask, name, tab, boss_level, launcher)
 
 
 def _launch_grok(chain: str, slot: str, boss: Speaker, depth: int, match: Path, ask: str,
@@ -297,16 +338,20 @@ def _launch_grok(chain: str, slot: str, boss: Speaker, depth: int, match: Path, 
 
 
 def _finish_launch(chain: str, slot: str, boss: Speaker, depth: int, agent: str, match: Path, ask: str,
-                   name: str, tab: Tab, boss_level: int) -> int:
+                   name: str, tab: Tab, boss_level: int, launcher: Launcher | None = None) -> int:
     from voice import permissions
     from voice.desktop import tmux
     server = _server()
     pid = tmux.pane_pid(tab)
     server.spawned(lambda alive: [*alive[-49:], {"pane": tab.address, "pid": pid}])
     # Folder name only: the notice goes to the phone, and the chain file keeps the pane, not the path
-    server.notice(f"{agent.capitalize()} started in {match.name}",
-                  f"From a deploy, in {match.name}. {permissions.child_runs(agent, boss_level)} "
-                  "`tmux attach -t henchline` to watch or answer.")
+    own = permissions.launcher_level(launcher)[1] if launcher else []
+    # A launcher with permission words of its own runs with those (deploy checked they give no more than the boss)
+    runs = (f"It runs with {launcher.name}'s own permission words ({' '.join(own)}), no more than its boss has."
+            if own else permissions.child_runs(agent, boss_level))
+    through = f", through {launcher.name}" if launcher else ""
+    server.notice(f"{launcher.name if launcher else agent.capitalize()} started in {match.name}",
+                  f"From a deploy, in {match.name}{through}. {runs} `tmux attach -t henchline` to watch or answer.")
     # The boss's own pane, from the tree: a Cursor CLI's chat can only be told by its pane (agents.vouched), and a
     # helper's pane must never pass for it
     from voice.agents import tree_pane
@@ -314,12 +359,13 @@ def _finish_launch(chain: str, slot: str, boss: Speaker, depth: int, agent: str,
     chains.append(chain, "launch", parent=boss.session, pane=tab.address, pid=pid, depth=depth + 1,
                   agent=agent, where=match.name, ask=ask, reservation=slot, parent_pane=boss_pane, parent_pid=boss_pid,
                   **({"name": name} if name else {}))
-    log(HANDSFREE_LOG, f"deployed {agent} in {match.name} (tmux {tab.address})")
+    who = f"{agent} through {launcher.name}" if launcher else agent
+    log(HANDSFREE_LOG, f"deployed {who} in {match.name} (tmux {tab.address})")
     if name:
-        print(f'deployed {agent} in {match.name} (tmux {tab.address}) as "{name}": '
+        print(f'deployed {who} in {match.name} (tmux {tab.address}) as "{name}": '
               f"handsfree remind --to {name} TIME WORDS, handsfree end {name}")
     else:
-        print(f"deployed {agent} in {match.name} (tmux {tab.address})")
+        print(f"deployed {who} in {match.name} (tmux {tab.address})")
     return 0
 
 

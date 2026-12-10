@@ -50,14 +50,17 @@
                                        doesn't sleep by itself until it is delivered (a wake-up call); a
                                        closed lid still suspends it. Prints its id
     handsfree remind list | cancel ID   the reminders set, and taking one back
-    handsfree deploy --agent claude|cursor|codex|grok --folder PATH [--name LABEL] --ask WORDS
+    handsfree deploy --agent claude|cursor|codex|grok | --launcher NAME --folder PATH [--name LABEL] --ask WORDS
                                        start that agent in a new tmux pane in PATH
                                        (a folder that agent already trusts; never
                                        a resumed chat) and type WORDS. The
                                        caller is the boss. The child reports with
                                        `handsfree report`. LABEL (letters, digits,
                                        - and _, up to 32) names it for --to and
-                                       end; without one it is AGENT-N
+                                       end; without one it is AGENT-N. --launcher:
+                                       through the user's own launcher of that name
+                                       (not with --agent; never a grok one), refused
+                                       when its own words give more than you have
     handsfree report WORDS             the caller is a child: WORDS go to the boss
                                        that started it, with corrections since the
                                        last report first. Exit 1 when it has no boss
