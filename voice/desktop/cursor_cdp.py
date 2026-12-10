@@ -2,7 +2,7 @@
 focused, and it works with the screen locked (2026-11-16, Cursor 3.18).
 
 Only for a Cursor started by hand with --remote-debugging-port=PORT (localhost). Release builds since
-3.33 refuse that switch and exit, so Henchline no longer adds it to a launcher: where the port doesn't answer,
+3.33 refuse that switch and exit, so Henchline no longer adds it to a desktop entry: where the port doesn't answer,
 voice/desktop/cursor_a11y.py does this job.
 Each chat's input box sits under an element carrying its chat id (data-composer-id), so the box is found by id,
 given the words (Input.insertText) and sent with a real Enter (Input.dispatchKeyEvent): Cursor submits a follow-up

@@ -453,15 +453,15 @@ def all_chats() -> list[dict]:
 
 
 def open_anywhere(chat: str, folder: str, wait: float = 30.0) -> bool:
-    """That chat in front in its Cursor window, the window opened first when it isn't (Cursor's own launcher, the
-    folder as argument): True once the bridge in that window has it open."""
+    """That chat in front in its Cursor window, the window opened first when it isn't (Cursor's own `cursor`
+    command, the folder as argument): True once the bridge in that window has it open."""
     if not CHAT_ID.fullmatch(chat):
         return False
     if not windows_of(project_of(folder)):
-        launcher = shutil.which("cursor")
-        if not launcher:
+        program = shutil.which("cursor")
+        if not program:
             return False
-        subprocess.Popen([launcher, folder], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+        subprocess.Popen([program, folder], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                          stderr=subprocess.DEVNULL, start_new_session=True)
         until = time.monotonic() + wait
         while not windows_of(project_of(folder)) and time.monotonic() < until:

@@ -258,7 +258,7 @@ PYEOF
       # into the chat's box and Henchline presses its Send button through the accessibility bus. Cursor shows its
       # page there only when started with force-renderer-accessibility (its own argv.json key), and then takes
       # a screen reader to be attached unless editor.accessibilitySupport says otherwise, so that is set to off
-      # where the user hasn't set it. The debugging port Henchline used before is taken out of Cursor's launchers:
+      # where the user hasn't set it. The debugging port Henchline used before is taken out of Cursor's desktop entries:
       # Cursor 3.33 and later refuse it and don't start.
       if python3 - "$HOME/.local/share/applications" "$HOME/.cursor/argv.json" \
         "$HOME/.config/Cursor/User/settings.json" <<'PYEOF'
@@ -292,11 +292,11 @@ def with_key(text, key, value):
     return text[:opened.end()] + line + (rest if rest.startswith("\n") else "\n" + rest)
 
 
-for launcher in sorted(apps.glob("*.desktop")) if apps.is_dir() else []:
-    text = launcher.read_text(errors="replace")
+for desktop_entry in sorted(apps.glob("*.desktop")) if apps.is_dir() else []:
+    text = desktop_entry.read_text(errors="replace")
     if is_cursor(text) and OLD_FLAG in text:
-        launcher.write_text(text.replace(OLD_FLAG, ""))
-        print(f"Cursor: debugging port taken out of {launcher.name} (Cursor 3.33 and later refuse it)")
+        desktop_entry.write_text(text.replace(OLD_FLAG, ""))
+        print(f"Cursor: debugging port taken out of {desktop_entry.name} (Cursor 3.33 and later refuse it)")
 for path, key, value, said in (
         (argv, "force-renderer-accessibility", "true",
          "Cursor: shows its chats on the accessibility bus from its next start (argv.json)"),
@@ -312,7 +312,7 @@ for path, key, value, said in (
         print(f"Cursor: {path.name} already sets {key} to something else; left as it is. Henchline reaches Cursor's "
               f"chats with the screen locked only with {key}: {value}")
 PYEOF
-      then :; else say "Cursor: its launchers, argv.json or settings couldn't be read or changed"; fi
+      then :; else say "Cursor: its desktop entries, argv.json or settings couldn't be read or changed"; fi
       # The accessibility bus's bindings come from apt, linked into the venv hands-free and the call run in
       if [ -x "$venv/bin/pip" ]; then
         make_venv
@@ -393,11 +393,11 @@ remove_call() {
 }
 
 remove_agents() {
-  # Cursor's launchers without the debugging port an older Henchline added (the package's own file was never
-  # touched), and Cursor's argv.json and settings without the lines this installer added
-  for launcher in "$HOME"/.local/share/applications/*.desktop; do
-    if grep -q -- " --remote-debugging-port=9333" "$launcher" 2>/dev/null; then
-      sed -i 's/ --remote-debugging-port=9333//' "$launcher"
+  # Cursor's desktop entries without the debugging port an older Henchline added (the package's own file was
+  # never touched), and Cursor's argv.json and settings without the lines this installer added
+  for desktop_entry in "$HOME"/.local/share/applications/*.desktop; do
+    if grep -q -- " --remote-debugging-port=9333" "$desktop_entry" 2>/dev/null; then
+      sed -i 's/ --remote-debugging-port=9333//' "$desktop_entry"
     fi
   done
   for added in "$HOME/.cursor/argv.json" "$HOME/.config/Cursor/User/settings.json"; do

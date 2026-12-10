@@ -1,5 +1,5 @@
-"""install.sh agents takes the debugging port an older Henchline added out of Cursor's launchers (Cursor 3.33 and
-later refuse it and don't start), and has Cursor show its chats on the accessibility bus: one key in its argv.json
+"""install.sh agents takes the debugging port an older Henchline added out of Cursor's desktop entries (Cursor 3.33
+and later refuse it and don't start), and has Cursor show its chats on the accessibility bus: one key in its argv.json
 and one in its settings, each added once, marked, and never over a choice of the user's."""
 
 import re
@@ -17,13 +17,13 @@ ARGV = ('// Arguments for the editor.\n{\n\t// "disable-hardware-acceleration": 
         '\t"enable-crash-reporter": true\n}\n')
 
 
-def run(launchers: dict[str, str], argv: str | None = ARGV, settings: str | None = None) -> tuple[dict[str, str], str]:
-    """The step run on a folder of launchers, an argv.json and a settings.json (None: no such file): every file
+def run(entries: dict[str, str], argv: str | None = ARGV, settings: str | None = None) -> tuple[dict[str, str], str]:
+    """The step run on a folder of desktop entries, an argv.json and a settings.json (None: no such file): every file
     afterwards by name, and what the step said."""
     with tempfile.TemporaryDirectory() as folder:
         apps = Path(folder) / "applications"
         apps.mkdir()
-        for name, text in launchers.items():
+        for name, text in entries.items():
             (apps / name).write_text(text)
         files = {"argv.json": argv, "settings.json": settings}
         for name, text in files.items():
@@ -38,13 +38,13 @@ def entry(exec_line: str, name: str = "Cursor") -> str:
     return f"[Desktop Entry]\nName={name}\n{exec_line}\n"
 
 
-class Launchers(unittest.TestCase):
+class DesktopEntries(unittest.TestCase):
     def test_the_port_an_older_install_added_is_taken_out(self):
         out, said = run({"cursor.desktop": entry(f"Exec=/usr/share/cursor/cursor {FLAG} --classic %F")})
         self.assertIn("Exec=/usr/share/cursor/cursor --classic %F", out["cursor.desktop"])
         self.assertIn("cursor.desktop", said)
 
-    def test_a_launcher_without_it_is_left_alone(self):
+    def test_an_entry_without_it_is_left_alone(self):
         text = entry("Exec=/usr/share/cursor/cursor %F")
         out, said = run({"cursor.desktop": text})
         self.assertEqual(out["cursor.desktop"], text)

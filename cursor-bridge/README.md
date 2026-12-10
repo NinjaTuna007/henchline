@@ -65,7 +65,7 @@ Reload Window** (Ctrl+Shift+P) yourself, once the agents in its terminals are do
   `stop-and-send` setting.
 - Cursor before 3.33 could also be driven through its debugging port (`--remote-debugging-port=9333`), and
   Henchline still uses the port where it answers. Release builds since 3.33 refuse that switch and exit, so
-  `./install.sh agents` no longer adds it and takes it out of the launchers an earlier install changed. While
+  `./install.sh agents` no longer adds it and takes it out of the desktop entries an earlier install changed. While
   such a port is open, any program or user on the computer can run code in Cursor through it.
 - With neither (Cursor started another way), Henchline brings the window forward and types into it as before
   (the chat box, paste, Enter), which needs the screen unlocked.
