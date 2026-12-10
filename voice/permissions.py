@@ -24,6 +24,8 @@ import json
 import re
 from pathlib import Path
 
+from voice.launchers import Launcher
+
 # Claude Code's --permission-mode values, by how much they allow without asking
 CLAUDE_LEVEL = {"default": 0, "plan": 0, "dontAsk": 0, "acceptEdits": 1, "auto": 2, "bypassPermissions": 3}
 # Codex's approval_policy, the same way: "never" asks for nothing
@@ -155,6 +157,54 @@ CODEX_ASKING = {0: ["-a", "untrusted", "-s", "workspace-write", "-c", 'approvals
 # Codex under a boss that runs commands without asking whose own Codex settings aren't known (another agent, or a
 # Codex boss not passed in): commands without asking, but writes stay in the workspace, whatever config.toml says
 CODEX_UNASKING = ["-a", "never", "-s", "workspace-write", "-c", 'approvals_reviewer="user"']
+
+
+# A launcher's own words that set how much its agent does without asking: a word alone, with the level it gives (the
+# levels above), or a word whose value says (_LAUNCHER_VALUED). A value the tables don't know counts as the most
+_LAUNCHER_WORDS = {"claude": {"--dangerously-skip-permissions": 3, "--allow-dangerously-skip-permissions": 3},
+                   "cursor": {"--force": 2, "-f": 2, "--yolo": 2},
+                   "grok": {"--always-approve": 2},
+                   "codex": {"--dangerously-bypass-approvals-and-sandbox": 3, "--yolo": 3, "--full-auto": 1}}
+_SANDBOX_LEVEL = {"read-only": 0, "workspace-write": 0, "danger-full-access": 3}
+_LAUNCHER_VALUED = {"claude": {"--permission-mode": CLAUDE_LEVEL}, "grok": {"--permission-mode": {"default": 0}},
+                    "codex": {"-a": CODEX_LEVEL, "--ask-for-approval": CODEX_LEVEL,
+                              "-s": _SANDBOX_LEVEL, "--sandbox": _SANDBOX_LEVEL}}
+# Codex's -c/--config keys that set permissions, each with its levels: a reviewer other than the user approves in
+# their place
+_CODEX_CONFIG = {"approval_policy": CODEX_LEVEL, "sandbox_mode": _SANDBOX_LEVEL, "approvals_reviewer": {"user": 0}}
+# What each Codex word sets. Henchline gives a Codex child all three, so that config.toml (its sandbox, its
+# auto_review reviewer) never decides; a launcher that sets only some leans on config.toml for the rest
+_CODEX_SETS = {"-a": "approval_policy", "--ask-for-approval": "approval_policy", "-s": "sandbox_mode",
+               "--sandbox": "sandbox_mode"}
+
+
+def launcher_level(launcher: Launcher) -> tuple[int, list[str]]:
+    """The most a launcher's command's own words let its agent do without asking (0 when they say nothing; the levels
+    above), and those words. Any such words mean Henchline adds none of its own (tmux.start, tmux.resume): the
+    launcher's win. Codex words that set some of approval policy, sandbox and reviewer but not all three count as the
+    most: the rest would come from config.toml. Only the command's words are seen: a wrapper that adds its own inside
+    is the user's own choice."""
+    valued = _LAUNCHER_VALUED.get(launcher.agent, {})
+    alone = _LAUNCHER_WORDS.get(launcher.agent, {})
+    words = list(launcher.command[1:])
+    found, said, sets = 0, [], set()
+    for index, word in enumerate(words):
+        flag, given, value = word.partition("=")  # --permission-mode=auto and --permission-mode auto alike
+        value = value if given else (words[index + 1] if index + 1 < len(words) else "")
+        if flag in valued:
+            found, said = max(found, valued[flag].get(value, 3)), [*said, f"{flag} {value}".strip()]
+            sets.add(_CODEX_SETS.get(flag, ""))
+        elif flag in alone:
+            found, said = max(found, alone[flag]), [*said, word]
+        elif launcher.agent == "codex" and flag in ("-c", "--config"):
+            key, _, setting = value.partition("=")
+            if key.strip() in _CODEX_CONFIG:
+                level = _CODEX_CONFIG[key.strip()].get(setting.strip().strip('"'), 3)
+                found, said = max(found, level), [*said, f"{flag} {value}"]
+                sets.add(key.strip())
+    if launcher.agent == "codex" and said and not set(_CODEX_CONFIG) <= sets:
+        found = 3
+    return found, said
 
 
 def resume_refusal(agent: str, chat: str) -> str:

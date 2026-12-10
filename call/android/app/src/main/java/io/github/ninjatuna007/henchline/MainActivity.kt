@@ -165,10 +165,9 @@ class MainActivity : Activity() {
         clear = findViewById(R.id.clear)
         showMode("waiting")
         current = prefs().getString("current", "") ?: ""
-        names = try {  // the crew as last seen on a call: each agent's chat can be read and texted off a call
-            val list = org.json.JSONArray(prefs().getString("crew", "[]"))
-            (0 until list.length()).associate { list.getJSONObject(it).getString("session") to list.getJSONObject(it).getString("name") }
-        } catch (_: Exception) { emptyMap() }
+        try {  // the crew as last seen on a call: each agent's chat can be read and texted off a call
+            takeNames(org.json.JSONArray(prefs().getString("crew", "[]")))
+        } catch (_: Exception) { names = emptyMap() }
         others = Strays.load(prefs().getString("others", "[]"))
         showCrew()
 
@@ -828,9 +827,7 @@ class MainActivity : Activity() {
         takeEnded(status)
         takeOthers(status)
         val list = status.getJSONArray("agents")
-        names = (0 until list.length()).associate {
-            list.getJSONObject(it).getString("session") to list.getJSONObject(it).getString("name")
-        }
+        takeNames(list)
         takeLasts(list)
         prefs().edit().putString("crew", list.toString()).apply()  // to pick from, and text, off a call
         val now = status.optString("current")
@@ -3388,6 +3385,8 @@ class MainActivity : Activity() {
      *  2026-11-16); until it answers, the one last switched to from here. */
     private fun showModel(session: String) {
         val chip = findViewById<TextView>(R.id.modelChip)
+        // A launcher's chat: its launcher picks the model, so there is no switch to offer (plan mode still shows)
+        chip.visibility = if (session in launched) View.GONE else View.VISIBLE
         chip.text = prefs().getString("model_$session", null)?.let { "✦ " + shortModel(it) } ?: "✦ Model"
         if (session.isEmpty() || Files.origin(this) == null) return
         ask("/crew/models?only=now&session=" + android.net.Uri.encode(session), null) { answer ->
@@ -4018,7 +4017,7 @@ class MainActivity : Activity() {
         if (answer.has("away") && answer.optBoolean("away") != prefs().getBoolean("away", false) &&
             System.currentTimeMillis() - awayToggledAt > 8_000) showAway(answer.optBoolean("away"))
         val found = answer.optJSONArray("agents") ?: return
-        names = (0 until found.length()).associate { found.getJSONObject(it).getString("session") to found.getJSONObject(it).getString("name") }
+        takeNames(found)
         teams = (0 until found.length()).mapNotNull { i -> found.getJSONObject(i).let { a ->
             a.optString("team").takeIf { it.isNotEmpty() }?.let { a.getString("session") to it } } }.toMap()
         bosses = (0 until found.length()).mapNotNull { i -> found.getJSONObject(i).let { a ->
@@ -4032,6 +4031,15 @@ class MainActivity : Activity() {
     }
 
     private var flows: Map<String, JSONObject> = emptyMap()  // a workflow running in a chat, by session: its list line
+    private var launched: Set<String> = emptySet()  // the running chats a launcher started, by session
+
+    /** The running chats' names (a launcher's chat is named after its launcher by the computer), and which of them a
+     *  launcher started. */
+    private fun takeNames(crew: JSONArray) {
+        val entries = (0 until crew.length()).map { crew.getJSONObject(it) }
+        names = entries.associate { it.getString("session") to it.getString("name") }
+        launched = entries.filter { it.optString("launcher").isNotEmpty() }.map { it.getString("session") }.toSet()
+    }
     private var teams: Map<String, String> = emptyMap()  // a chat's crew role, by session: its hard hat ("manager", "crew")
     private var bosses: Map<String, String> = emptyMap()  // a crew chat's manager, by session: nested under that row
     private var ended: Set<String> = emptySet()  // helpers whose work is over (the laptop says): off the list, still searchable
@@ -4106,23 +4114,28 @@ class MainActivity : Activity() {
         askAt(origin, who, "/crew/folders", null) { answer ->
             val folders = answer.optJSONArray("folders")
             val agents = answer.optJSONArray("agents")
+            val launchers = answer.optJSONArray("launchers") ?: JSONArray()  // an older computer has none
             if ((folders == null || agents == null) && on == null) {
                 // The remembered computer didn't answer: another that can, whose sheet can switch. The laptop asleep
                 // left no sheet at all, so no way to pick another computer (the user's catch, 2026-11-24)
                 if (host != null) return@askAt newChat(LAPTOP, after = who)
                 HostLists.fallbackFor(computers.map { it.hostId }, offline)?.let { return@askAt newChat(it, after = who) }
             }
-            if (folders == null || agents == null || agents.length() == 0) {
+            if (folders == null || agents == null || agents.length() + launchers.length() == 0) {
                 return@askAt failed(answer.optString("note").ifEmpty { "No agent to start on $who (it needs tmux)." })
             }
             reply?.invoke(null)  // the sheet it was picked from goes; this computer's comes up
             panel = NewChatSheet(this, (0 until folders.length()).map { folders.getJSONObject(it) },
                 (0 until agents.length()).map { agents.getString(it) },
+                (0 until launchers.length()).map { launchers.getJSONObject(it) },
                 loadModels = { agent, then -> askAt(origin, who, "/crew/models?agent=$agent", null) { answer -> then(answer) } },
                 cursorChats = if (host == null) { { cursorChats() } } else null,  // the laptop's Cursor IDE chats only
-                start = { folder, agent, model, params, typed, trust, done ->
-                    askAt(origin, who, "/crew/new", JSONObject().put("folder", folder).put("agent", agent).put("model", model)
-                        .put("params", JSONObject(params as Map<*, *>)).put("typed", typed).put("trust", trust)) { started ->
+                start = { folder, agent, model, params, typed, trust, launcher, done ->
+                    // A launcher goes by its name alone: the computer refuses one sent with an agent or a model
+                    val asked = JSONObject().put("folder", folder).put("typed", typed).put("trust", trust)
+                    if (launcher != null) asked.put("launcher", launcher)
+                    else asked.put("agent", agent).put("model", model).put("params", JSONObject(params as Map<*, *>))
+                    askAt(origin, who, "/crew/new", asked) { started ->
                         val session = started.optString("session")
                         if (session.isEmpty()) return@askAt done(started.optString("note").ifEmpty { "It didn't start." })
                         done(null)

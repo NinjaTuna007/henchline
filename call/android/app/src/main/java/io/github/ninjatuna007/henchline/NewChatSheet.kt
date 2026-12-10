@@ -309,18 +309,21 @@ open class BottomPanel(protected val activity: Activity) {
 }
 
 /**
- * New chat (the user's wish, 2026-11-16): the agents as henchmen to tap, the folders the laptop offers as cards
- * (newest first), one box that both filters them and takes a typed path, and a button saying exactly what will
- * start where. start() does the asking; it calls back with null when the chat opened, or why not.
+ * New chat (the user's wish, 2026-11-16): the agents as henchmen to tap, then the user's own launchers (a program of
+ * theirs that runs one of those agents, named by its file), the folders the laptop offers as cards (newest first),
+ * one box that both filters them and takes a typed path, and a button saying exactly what will start where.
+ * start() does the asking; it calls back with null when the chat opened, or why not.
  */
 class NewChatSheet(
     activity: Activity,
     private val folders: List<JSONObject>,  // {path, name}
     private val agents: List<String>,
+    private val launchers: List<JSONObject>,  // {name, agent}: the computer's /crew/folders "launchers"
     private val loadModels: (agent: String, then: (JSONObject) -> Unit) -> Unit,  // {models} or {menu}
     private val cursorChats: (() -> Unit)? = null,  // a Cursor chat you already have, instead of a new agent
+    // launcher: the launcher picked (its name), or null for the agent itself with that model
     private val start: (folder: String, agent: String, model: String, params: Map<String, String>, typed: Boolean,
-                        trust: Boolean, done: (String?) -> Unit) -> Unit,
+                        trust: Boolean, launcher: String?, done: (String?) -> Unit) -> Unit,
     // Multi-host: which computer it starts on (key, name), the one picked, those that can't be reached, and a pick
     // of another (the sheet opens again with that computer's own folders and agents). One computer: no row.
     private val computers: List<Pair<String, String>> = emptyList(),
@@ -331,7 +334,9 @@ class NewChatSheet(
     private var model = ""  // "" the agent's own default
     private var modelName = "Default"
     private val settings = mutableMapOf<String, String>()  // its effort, context… from the agent's menu
-    private var agent = agents.first()
+    // The chip picked: a launcher's name, or null for the agent's own. agent is the agent that ends up running
+    private var launcher: String? = if (agents.isEmpty()) launchers.first().optString("name") else null
+    private var agent = agents.firstOrNull() ?: launchers.first().optString("agent")
     private var folder: JSONObject? = folders.firstOrNull()
     private var typed = ""  // a path in the box, when it is one
     private var failure = ""  // why the last start didn't happen, shown until something else is picked
@@ -376,7 +381,8 @@ class NewChatSheet(
         }
         cursorChats?.let { show -> sheet.addView(actionRow("💬", "Open a Cursor chat you already have",
             "Any chat in Cursor's list, quiet ones too", R.color.cyan) { close(); show() }, wide(12)) }
-        if (agents.size > 1) sheet.addView(label("AGENT"), wide(20))  // one agent there: no choice to show
+        val choices = agents.size + launchers.size
+        if (choices > 1) sheet.addView(label("AGENT"), wide(20))  // one agent there: no choice to show
         val chips = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
         val go = primary("")
         val warning = TextView(activity).apply {
@@ -392,7 +398,7 @@ class NewChatSheet(
             modelRefresh()
             for (i in 0 until chips.childCount) {
                 val chip = chips.getChildAt(i)
-                val on = chip.tag == agent
+                val on = chip.tag == (launcher ?: agent)  // a launcher's name is never an agent's (the computer refuses one)
                 chip.background = rounded(if (on) colour(R.color.surface_high) else Color.TRANSPARENT, 20f, if (on) 2 else 1,
                     if (on) colour(R.color.cyan) else colour(R.color.surface_high))
                 Motion.ripple(chip)
@@ -405,7 +411,7 @@ class NewChatSheet(
                 Motion.ripple(card)
             }
             val where = if (typed.isNotEmpty()) typed.trimEnd('/').substringAfterLast('/') else folder?.optString("name") ?: ""
-            go.text = if (where.isEmpty()) "Pick a folder" else "Start ${agent.replaceFirstChar { it.uppercase() }} in ${where.replace("_", " ")}"
+            go.text = if (where.isEmpty()) "Pick a folder" else "Start ${who()} in ${where.replace("_", " ")}"
             if (where.isNotEmpty() && model.isNotEmpty()) go.text = "${go.text} · $modelName"
             go.isEnabled = where.isNotEmpty()
             go.alpha = if (go.isEnabled) 1f else 0.5f
@@ -451,10 +457,18 @@ class NewChatSheet(
                     text = if (kind == "cursor") "Cursor CLI" else kind.replaceFirstChar { it.uppercase() }
                     setTextColor(colour(R.color.text)); textSize = 13f; gravity = Gravity.CENTER; setPadding(0, px(6), 0, 0)
                 })
-                setOnClickListener { agent = kind; failure = ""; model = ""; modelName = "Default"; settings.clear(); pop(this); refresh() }
+                setOnClickListener { agent = kind; launcher = null; failure = ""; model = ""; modelName = "Default"; settings.clear(); pop(this); refresh() }
             }, LinearLayout.LayoutParams(px(96), ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = px(10) })
         }
-        if (agents.size > 1) sheet.addView(HorizontalScrollView(activity).apply { isHorizontalScrollBarEnabled = false; addView(chips) }, wide(10))
+        for (entry in launchers) chips.addView(launcherChip(entry.optString("name"), entry.optString("agent")) { name, kind ->
+            agent = kind; launcher = name; failure = ""; model = ""; modelName = "Default"; settings.clear(); refresh()
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = px(10) })
+        // The row fades at an edge with more chips past it: launchers come after the agents, often off screen
+        if (choices > 1) sheet.addView(HorizontalScrollView(activity).apply {
+            isHorizontalScrollBarEnabled = false
+            isHorizontalFadingEdgeEnabled = true; setFadingEdgeLength(px(32))
+            addView(chips)
+        }, wide(10))
         // The model: a pill saying which, a list to pick from (loaded for the agent picked)
         val modelPill = TextView(activity).apply {
             setTextColor(colour(R.color.cyan)); textSize = 14f
@@ -490,7 +504,18 @@ class NewChatSheet(
         }
         sheet.addView(modelPill, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             .apply { topMargin = px(10) })
-        modelRefresh = { modelPill.text = "✦ Model: $modelName  ▾" }
+        // A launcher picks its own model: said in plain words where the pill was, with nothing to tap
+        val modelNote = TextView(activity).apply {
+            setTextColor(colour(R.color.muted)); textSize = 14f; maxLines = 1; ellipsize = TextUtils.TruncateAt.END
+            setPadding(px(4), px(10), px(4), px(10))
+        }
+        sheet.addView(modelNote, wide(10))
+        modelRefresh = {
+            modelPill.text = "✦ Model: $modelName  ▾"
+            modelNote.text = "Model: set by $launcher"
+            modelPill.visibility = if (launcher == null) View.VISIBLE else View.GONE
+            modelNote.visibility = if (launcher == null) View.GONE else View.VISIBLE
+        }
 
         sheet.addView(label("FOLDER"), wide(18))
         box.apply {
@@ -518,15 +543,42 @@ class NewChatSheet(
             val path = if (typed.isNotEmpty()) (if (typed.startsWith("~") && home != null) home + typed.removePrefix("~") else typed)
                        else folder?.optString("path") ?: return@setOnClickListener
             go.isEnabled = false
-            go.text = "Starting ${agent.replaceFirstChar { it.uppercase() }}…"
+            go.text = "Starting ${who()}…"
             go.animate().alpha(0.7f).setDuration(150).start()
-            start(path, agent, model, settings.toMap(), typed.isNotEmpty(), untrusted()) { why ->
+            start(path, agent, model, settings.toMap(), typed.isNotEmpty(), untrusted(), launcher) { why ->
                 if (why == null) close()  // this sheet's own close: never a newer sheet's
                 else { failure = why; refresh() }
             }
         }
         sheet.addView(buttons, wide(16))
         listFolders("")
+    }
+
+    /** What Start names: the launcher picked, else the agent. */
+    private fun who(): String = launcher ?: agent.replaceFirstChar { it.uppercase() }
+
+    /** A launcher's chip, after the agents': its agent's henchman with a small rocket on it (so it isn't taken for
+     *  the agent's own chip), and its name on one line, as wide as it needs from the agents' 96 dp. */
+    private fun launcherChip(name: String, kind: String, picked: (name: String, agent: String) -> Unit) = LinearLayout(activity).apply {
+        tag = name
+        orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL
+        minimumWidth = px(96)
+        setPadding(px(12), px(10), px(12), px(8))
+        contentDescription = "$name, your launcher for ${kind.replaceFirstChar { it.uppercase() }}"
+        addView(FrameLayout(activity).apply {
+            addView(ImageView(activity).apply { setImageResource(MainActivity.avatarOf(kind)) },
+                FrameLayout.LayoutParams(px(52), px(52)))
+            addView(TextView(activity).apply {
+                // in dp: the badge is a fixed 22 dp circle, so the largest system font must not clip it
+                text = "🚀"; setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, 10f); gravity = Gravity.CENTER
+                background = rounded(colour(R.color.navy), 11f, 1, colour(R.color.cyan))
+            }, FrameLayout.LayoutParams(px(22), px(22), Gravity.BOTTOM or Gravity.END))
+        }, LinearLayout.LayoutParams(px(52), px(52)))
+        addView(TextView(activity).apply {
+            text = name; setTextColor(colour(R.color.text)); textSize = 13f; gravity = Gravity.CENTER; setPadding(0, px(6), 0, 0)
+            maxLines = 1; ellipsize = TextUtils.TruncateAt.END; maxWidth = px(160)
+        })
+        setOnClickListener { pop(this); picked(name, kind) }
     }
 
     private fun card(tag: String, icon: String, title: String, detail: String, picked: () -> Unit) = LinearLayout(activity).apply {

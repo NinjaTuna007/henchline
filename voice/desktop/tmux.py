@@ -20,6 +20,7 @@ from pathlib import Path
 
 from voice.agents import process
 from voice.desktop import KEY_SETTLE, Tab, Terminals, Window, typeable
+from voice.launchers import HENCHLINE_LAUNCHER, Launcher
 
 OWNER = "tmux"
 SESSION = "henchline"  # where the phone's new chats run: `tmux attach -t henchline`
@@ -182,8 +183,10 @@ def available() -> list[str]:
 # Another agent's marks: a tmux server first started by an agent (a Cursor chat's terminal) hands them to every new
 # window, and a Claude started there introduced itself as that Cursor chat's workspace (one project for another, the
 # user's catch, 2026-11-16)
+# A launcher's mark is one too: set again below only for a window that a launcher starts
 INHERITED = re.compile(r"^(CURSOR_(?!API_KEY$)|__CURSOR|AGENT_TRANSCRIPTS$|CLAUDECODE$|CLAUDE_CODE_ENTRYPOINT$|"
-                       r"CLAUDE_CODE_SESSION_ID$|CODEX_THREAD_ID$|CODEX_SANDBOX|TALKBACK_AGENT$)")
+                       r"CLAUDE_CODE_SESSION_ID$|CODEX_THREAD_ID$|CODEX_SANDBOX|TALKBACK_AGENT$|"
+                       rf"{HENCHLINE_LAUNCHER}$)")
 # A tmux server started from an agent's own shell can keep that shell's "no color" settings and give them to
 # every pane. The Cursor CLI then draws no cursor block, after it has hidden the terminal's own cursor.
 # NO_COLOR turns color off whenever it is set. FORCE_COLOR turns it off only for 0 and false; 1, 2, 3, true,
@@ -216,44 +219,106 @@ def clean_env() -> list[str]:
     return [env, *(f"-u{name}" for name in sorted(names))] if env and names else []
 
 
-def start_window(folder: Path, name: str, argv: list[str]) -> Tab:
+def start_window(folder: Path, name: str, argv: list[str], launcher: Launcher | None = None) -> Tab:
     """A tmux window running `argv` in that folder. The pane, or empty when it couldn't start.
-    This is the starter: a new chat, a resume, and the Grok driver all come through here."""
+    This is the starter: a new chat, a resume, and the Grok driver all come through here.
+    launcher: the window is that launcher's, and its environment says so (HENCHLINE_LAUNCHER=NAME), so the chat in
+    it is known as the launcher's when it is found (routing.discover) and is resumed with its command."""
+    return _start_window(folder, name, argv, launcher, kept=False)
+
+
+def _start_window(folder: Path, name: str, argv: list[str], launcher: Launcher | None, kept: bool) -> Tab:
+    """start_window, and kept: the pane stays on screen when its program exits (remain-on-exit), set in the same
+    tmux command that makes it, so a program that dies at once is still there to be read. Whoever waits for the
+    agent turns it off again."""
     program = shutil.which(argv[0]) if argv else ""
     if not program:
         return Tab()
-    where = ["-c", str(folder), "-n", name, "-P", "-F", "#{pane_id}", *clean_env(), program, *argv[1:]]
+    env = clean_env()
+    if launcher:  # after env's -u: a mark inherited from tmux's own environment is gone, this one is set
+        env = [*(env or [shutil.which("env") or "env"]), f"{HENCHLINE_LAUNCHER}={launcher.name}"]
+    where = ["-c", str(folder), "-n", name, "-P", "-F", "#{pane_id}", *env, program, *argv[1:]]
+    # In the same command, before its program can exit. The window is made after the last one (-a), so it is the
+    # session's {end}: without -a it takes the first free index, and {end} would be another agent's window
+    keep = [";", "set-option", "-p", "-t", f"{SESSION}:{{end}}", "remain-on-exit", "on"] if kept else []
     running = tmux("has-session", "-t", SESSION)
     if running and running.returncode == 0:
-        pane = out("new-window", "-d", "-t", f"{SESSION}:", *where)
+        place = ["-a", "-t", f"{SESSION}:{{end}}"] if kept else ["-t", f"{SESSION}:"]
+        pane = out("new-window", "-d", *place, *where, *keep)
     else:
-        started = tmux("new-session", "-d", "-s", SESSION, *where, own_scope=True)
+        started = tmux("new-session", "-d", "-s", SESSION, *where, *keep, own_scope=True)
         pane = started.stdout.strip() if started and started.returncode == 0 else ""
     return Tab(OWNER, pane) if pane.startswith("%") else Tab()
 
 
+def command_start(agent: str, launcher: Launcher | None) -> list[str]:
+    """The first words of a chat's command line: the launcher's command (its program and fixed words), else the
+    agent's own program. The agent's own words (permissions, model, resume) go after these. Raises ValueError for
+    a launcher of another agent: its program would be given words it doesn't take."""
+    if launcher is None:
+        return COMMANDS.get(agent, [""])[:1]
+    if launcher.agent != agent:
+        raise ValueError(f"{launcher.name} starts {launcher.agent}, not {agent}")
+    return list(launcher.command)
+
+
 def start(agent: str, folder: Path, model: str = "", params: dict | None = None,
-          flags: list[str] | None = None) -> Tab:
+          flags: list[str] | None = None, launcher: Launcher | None = None) -> Tab:
     """A new agent in its own tmux window in that folder; its tab, or an empty one when it couldn't start.
-    flags: its permission flags instead of the new-chat ones (a deployed child gets no more than its boss)."""
-    command = COMMANDS.get(agent, [""]) if flags is None else [COMMANDS.get(agent, [""])[0], *flags]
+    flags: its permission flags instead of the new-chat ones (a deployed child gets no more than its boss).
+    launcher: started with that launcher's command, which picks its own model: no model with it (ValueError). One
+    whose command has permission words of its own gets none of these: its own win. Its pane stays on screen if its
+    program exits (remain-on-exit), so the caller can read why with launcher_failure, which also turns that off."""
+    from voice.permissions import launcher_level
+    if launcher and model:
+        raise ValueError(f"{launcher.name} picks its own model")
+    words = COMMANDS.get(agent, [""])[1:] if flags is None else flags
+    if launcher and launcher_level(launcher)[1]:
+        words = []
     chosen = model_args(agent, model, params or {}) if model else []  # checked by the caller
-    return start_window(folder, f"{agent}:{folder.name}", [*command, *chosen])
+    name = f"{launcher.name if launcher else agent}:{folder.name}"
+    return _start_window(folder, name, [*command_start(agent, launcher), *words, *chosen], launcher,
+                         kept=launcher is not None)
 
 
-def resume(agent: str, folder: Path, chat: str) -> Tab:
+def resume(agent: str, folder: Path, chat: str, launcher: Launcher | None = None) -> Tab:
     """That chat id, continued, in its own tmux window. Empty when this agent has no resume, or it didn't start.
     It comes back in the permission mode its own record says it last had, ask mode when that can't be read: a
-    message to a chat the user closed must not reopen it running commands without asking."""
-    from voice.permissions import resume_flags, resume_refusal
+    message to a chat the user closed must not reopen it running commands without asking.
+    launcher: the chat was that launcher's, and comes back through its command (a local chat stays local), with its
+    own permission words in place of the recorded mode when its command has some."""
+    from voice.permissions import launcher_level, resume_flags, resume_refusal
     if resume_refusal(agent, chat):
         return Tab()  # it would come back with more than it had: place() says why
-    flags = resume_flags(agent, chat)
-    argv = {"claude": ["claude", *flags, "--resume", chat],
-            "cursor": ["cursor-agent", *flags, "--resume", chat],
-            "grok": ["grok", *flags, "--resume", chat],
-            "codex": ["codex", "resume", *flags, chat]}.get(agent)
-    return start_window(folder, f"{agent}:{chat[:8]}", argv) if argv else Tab()
+    flags = [] if launcher and launcher_level(launcher)[1] else resume_flags(agent, chat)
+    program = command_start(agent, launcher)
+    argv = {"claude": [*program, *flags, "--resume", chat],
+            "cursor": [*program, *flags, "--resume", chat],
+            "grok": [*program, *flags, "--resume", chat],
+            "codex": [*program, "resume", *flags, chat]}.get(agent)
+    name = f"{launcher.name if launcher else agent}:{chat[:8]}"
+    return start_window(folder, name, argv, launcher) if argv else Tab()
+
+
+_LAST_LINES = 3  # a dead launcher's last lines quoted: its own error, not its whole start-up
+
+
+def launcher_failure(tab: Tab, launcher: Launcher, up: bool) -> str:
+    """Why the agent of a window started from a launcher (start, which keeps the pane when its program exits) isn't
+    there, or "" when it came up (up: the caller saw the agent running in it). A pane whose program exited is quoted
+    (its last lines say why: out of memory, a missing model) and closed; one still running without the agent is
+    left as it is. Either way the pane closes on its own from now on."""
+    agent = launcher.agent.capitalize()
+    if not up and out("display-message", "-p", "-t", tab.address, "#{pane_dead}") == "1":
+        shown = [line.strip() for line in out("capture-pane", "-p", "-t", tab.address).splitlines()]
+        # tmux's own last line ("Pane is dead (status 1, …)") is not the launcher's
+        last = " / ".join([line for line in shown if line and not line.startswith("Pane is dead")][-_LAST_LINES:])
+        end(tab)
+        return f"{launcher.name} exited before {agent} came up" + (f": {last}" if last else ", saying nothing.")
+    if not up and pane_there(tab) is False:  # tmux could not keep it (its server went with it)
+        return f"{launcher.name} exited before {agent} came up."
+    tmux("set-option", "-p", "-t", tab.address, "remain-on-exit", "off")
+    return "" if up else f"{launcher.name} started, but no {agent} came up in it: does it exec {launcher.agent}?"
 
 
 RULES = set("─━▄▀")  # Claude draws its box with lines, the old Cursor CLI with half blocks (▄ above, ▀ below)

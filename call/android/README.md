@@ -64,6 +64,32 @@ Off a call, an empty message box turns the send button into a mic. Hold it and s
 
 The round button on the chat list starts a new chat: the laptop offers the folders Claude Code already trusts (so its trust prompt never takes your first message), newest first, and the agents installed (Claude, Codex, the Cursor CLI). The agent starts in its own window of the tmux session `henchline` (`tmux attach -t henchline` to watch or type there), in a systemd scope of its own so restarting the call server leaves it running. Words reach it through a tmux paste buffer, so this works on any desktop. Agents started this way never wait for a keypress the phone can't give: Claude starts in auto mode, the Cursor CLI on Run Everything (`--force`), Codex sends its approvals to its own reviewer (`approvals_reviewer = "auto_review"` and `check_for_update_on_startup = false` in `~/.codex/config.toml`), and a folder trust question is answered yes only when that exact question, with that folder's path, is on screen (you get a notification when it is). Long-press a chat to clear it on the phone only, or, for an agent the phone started, to end it (asked first). Agents you started yourself are never ended from the phone.
 
+### Your own launchers
+
+New chat can also start an agent through a program of your own, such as a wrapper that runs Claude Code on a local model. Put one file per program in `~/.config/henchline/launchers/`. The file's name is what the phone shows (letters, digits, `-` and `_`), so `my-local.json` is the chip `my-local`:
+
+```json
+{"command": ["my-local-claude"], "agent": "claude"}
+```
+
+`command` is the program, which must be on `PATH`, and any words it always gets. `agent` is the agent it runs in the end: `claude`, `codex`, `cursor` or `grok`. Its chip comes after the agents, with a small rocket on that agent's henchman. For the chat to work like any other chat with that agent (voice, texts, cards, talkback), the program must:
+
+- end by running the agent's own program with `exec`, so that the agent is the process in the window;
+- pass on the words it is given (`"$@"`): Henchline adds the agent's permission words for a new chat (unless `command` has its own), and the words that resume a chat when it reopens one;
+- leave the agent's own settings folder alone (no `CLAUDE_CONFIG_DIR` or `CODEX_HOME` of its own): Henchline reads each chat's record there;
+- export `HENCHLINE_LAUNCHER=NAME`, so that a chat you start with it by hand is known as that launcher's too. Henchline sets it for the chats it starts.
+
+```sh
+#!/bin/sh
+export HENCHLINE_LAUNCHER=my-local
+# set up your local model here
+exec claude "$@"
+```
+
+A launcher picks its own model: New chat says "Model: set by my-local" in place of the model list, and the chat's model isn't switched from the phone. When its `command` has permission words of its own (`["my-local-claude", "--permission-mode", "default"]`), Henchline adds none of its own, for a new chat or when it reopens one: a launcher that asks before each command waits for that answer in tmux, and the phone shows the chat waiting. Without them it gets the agent's usual new-chat words (Claude in auto mode), and the phone's notice says which. Words a wrapper adds inside its own script aren't seen, so put them in `command`. A chat started from a launcher is only ever reopened through that launcher. If its file is gone or broken by then, Henchline says so and leaves the chat closed, rather than reopening it with the agent's own program. The files are read each time New chat opens, so a new one needs no restart. If one doesn't show, `~/.local/share/henchline/venv/bin/python -m voice.launchers` in this repository lists every file and why it is or isn't offered. When a launcher exits before its agent shows up, New chat quotes its last lines. Its chat is named after the launcher on the phone and out loud ("my-local, in henchline"); to switch to it by voice, say its agent's name and folder ("switch to Claude in henchline").
+
+Not supported yet: an agent Henchline doesn't know (a chat program of its own, with no Claude, Codex, Cursor or Grok behind it), and starting a helper through a launcher with `handsfree deploy`.
+
 The bottom bar has three tabs, Usage, Chats and Calls; swipe sideways between them. Usage shows every agent's plan limits, reset times and context. Calls lists rings (who, why, answered, declined, missed or out of reach) and calls with their length; an ended call also leaves a line in its chat. Chat lines show their time, with a line between days.
 
 Messages from the phone off a call are tagged `[phone · text]`, `[phone · voice message]` or `[phone · shared]` (calls stay `[hands-free · call …]`), and the agents are told to answer those with `handsfree text`.

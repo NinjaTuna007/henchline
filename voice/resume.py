@@ -11,6 +11,8 @@ import re
 from pathlib import Path
 from urllib.parse import unquote
 
+from voice.launchers import HENCHLINE_LAUNCHER
+
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 MARK = {"claude": "CLAUDE_CODE_SESSION_ID", "cursor": "CURSOR_CONVERSATION_ID", "codex": "CODEX_THREAD_ID"}
 
@@ -24,14 +26,14 @@ def chat_id(session: str) -> str:
 
 
 def marked(environ: bytes) -> dict[str, str]:
-    """The chat id and the terminal address carried in a process's environment."""
+    """The chat id, the terminal address and the launcher's mark carried in a process's environment."""
     found = {}
     for part in environ.split(b"\0"):
         if b"=" not in part:
             continue
         key, value = part.split(b"=", 1)
         name = key.decode(errors="replace")
-        if name in (*MARK.values(), "TMUX_PANE", "KONSOLE_DBUS_SERVICE", "KONSOLE_DBUS_SESSION"):
+        if name in (*MARK.values(), "TMUX_PANE", "KONSOLE_DBUS_SERVICE", "KONSOLE_DBUS_SESSION", HENCHLINE_LAUNCHER):
             found[name] = value.decode(errors="replace")
     return found
 

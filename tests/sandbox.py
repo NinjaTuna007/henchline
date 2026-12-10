@@ -1,13 +1,21 @@
 """Imported first by every unit test: HOME is a throwaway folder, so nothing reads or writes the real
-~/.local/state, ~/.config or ~/Downloads, and the repository's modules are importable."""
+~/.local/state, ~/.config or ~/Downloads, and the repository's modules are importable. tmux, too, is a throwaway
+server of its own (TMUX_TMPDIR, the caller's TMUX gone): a test that reaches real tmux by mistake starts its window
+there, never in the user's session, and that server is ended when the tests are."""
 
+import atexit
 import os
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
 HOME = tempfile.mkdtemp(prefix="henchline-tests-")
 os.environ["HOME"] = HOME
+os.environ["TMUX_TMPDIR"] = HOME  # short: a tmux socket path over 107 bytes is refused
+for name in ("TMUX", "TMUX_PANE"):  # inside tmux, TMUX names the user's own server, whatever TMUX_TMPDIR says
+    os.environ.pop(name, None)
+atexit.register(lambda: subprocess.run(["tmux", "kill-server"], capture_output=True, check=False))
 REPO = Path(__file__).resolve().parents[1]
 for path in (REPO / "handsfree/core", REPO / "call/hooks", REPO):
     if str(path) not in sys.path:

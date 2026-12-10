@@ -31,6 +31,7 @@ import argparse
 import asyncio
 import contextlib
 import fcntl
+import functools
 import hashlib
 import json
 import math
@@ -61,11 +62,12 @@ from routing import Heard  # noqa: E402
 from voice import phoneasr, phonevoice
 from call.auth import SIGNED  # noqa: E402  (a name only: the signed API itself loads with --api-v1)
 from call.host_config import own_name  # noqa: E402  (this computer's name, in notes the phone shows)
-from voice import chains, commands, cursor_cli, files, grok_acp, minions, pickup, plans, reminders, snaps, spool, screenshot, subagents, usage, voices, workflows  # noqa: E402
+from voice import chains, commands, cursor_cli, files, grok_acp, minions, permissions, pickup, plans, reminders, snaps, spool, screenshot, subagents, usage, voices, workflows  # noqa: E402
 from voice.agents import AGENT_VOICES, DEFAULT_VOICE  # noqa: E402
 from voice.delivery import Refusal  # noqa: E402
 from voice.state import LAPTOP_AUDIO_PATH  # noqa: E402  (bound of the phone audio's path here, for ear_cut)
 from voice.desktop import current as desktop, cursor_bridge, tmux  # noqa: E402
+from voice.launchers import read_launchers  # noqa: E402
 from voice.state import (AWAY, RENAMED, BY_HANDSFREE, CALL, CALL_BUTTON_ONLY, CALL_SILENT, CALL_STAY_ON, CALL_HANGUP, CALL_MIRROR, CALL_ORIGIN,  # noqa: E402
                          CALL_DROPPED, REJOIN, CALL_EAR, CALL_EAR_SINCE, CALL_GAP, CALL_LAPTOP_HEARD, laptop_heard_until, LINE_DOWN_HOLD, BY_PHONE_EAR, Ears,
                          release_phase, set_away, set_phase,
@@ -651,6 +653,7 @@ def agents() -> dict:
     listed = [{"session": s.session,
                "name": s.spoken() + chat_named(s) + (f" ({own_name()} locked)" if s.in_editor and locked else ""),
                "spawned": s.tab.owner == tmux.OWNER and s.tab.address in started,
+               "launcher": s.launcher,  # started from the user's own launcher: no model switch on the phone
                "team": teams.get(s.session, ""),
                "boss": bosses.get(s.session, ""),
                # a workflow running in it: shown in place of the chat's last line on the phone's list
@@ -736,7 +739,7 @@ def others(listed: set[str], over: list[str], within: float = RECENT_CHAT) -> li
             continue
         speaker = speakers.get(session)
         where = speaker.where if speaker else launched.get(session) or where_of(agent, session)
-        name = Speaker(session, agent, where).spoken()
+        name = (speaker or Speaker(session, agent, where)).spoken()
         if speaker:
             with contextlib.suppress(Exception):
                 name += chat_named(speaker)
@@ -1633,15 +1636,21 @@ def trust_answer(agent: str, folder: Path, said_yes: bool) -> bool | None:
 async def crew_folders(request: web.Request) -> web.Response:
     """A new chat's choices: the folders it can start in (start_folders), each with which installed agents
     already trust it (trusted: {agent: bool}; an untrusted one gets the same confirm as a typed folder on the
-    phone), and the agents installed."""
+    phone), the agents installed, and the user's own launchers ([{name, agent}], never their command: the phone
+    only names one). The launchers are read again each time: a new file shows without a restart."""
     trusted(request)
     loop = asyncio.get_running_loop()
     folders = await loop.run_in_executor(None, start_folders)
     agents_here = tmux.available()
-    trusts = {agent: await loop.run_in_executor(None, trusted_by, agent) for agent in agents_here}
+    offered, skipped = await loop.run_in_executor(None, read_launchers) if shutil.which("tmux") else ([], {})
+    for file, why in skipped.items():
+        log(HANDSFREE_LOG, f"launcher {file} not offered: {why}")
+    asked = [*agents_here, *sorted({one.agent for one in offered} - set(agents_here))]
+    trusts = {agent: await loop.run_in_executor(None, trusted_by, agent) for agent in asked}
     listed = [{"path": str(f), "name": "home" if f == Path.home() else f.name,
-               "trusted": {agent: f.resolve() in trusts[agent] for agent in agents_here}} for f in folders]
-    return web.json_response({"folders": listed, "agents": agents_here})
+               "trusted": {agent: f.resolve() in trusts[agent] for agent in asked}} for f in folders]
+    return web.json_response({"folders": listed, "agents": agents_here,
+                              "launchers": [{"name": one.name, "agent": one.agent} for one in offered]})
 
 
 def usage_of(target: Speaker) -> dict:
@@ -2031,15 +2040,30 @@ async def crew_new(request: web.Request) -> web.Response:
         confirmed = body.get("trust") is True  # the user said yes on the phone's confirm, as for a typed folder
         model = str(body.get("model", ""))
         settings = body.get("params") if isinstance(body.get("params"), dict) else {}
-    except (ValueError, AttributeError):
+        named = str(body["launcher"]) if "launcher" in body else None
+    except (ValueError, AttributeError, TypeError):
         raise web.HTTPBadRequest(text="expected JSON")
     loop = asyncio.get_running_loop()
+    launcher = None
+    if named is not None:
+        # A launcher brings its own agent and picks its own model: a request naming those too is not one the phone
+        # makes, and isn't guessed at. Only a name comes from the phone, never a command: the file is read here
+        if any(key in body for key in ("agent", "model", "params")):
+            return web.json_response({"note": "A launcher picks its own agent and model: send launcher alone."},
+                                     status=400)
+        offered, skipped = await loop.run_in_executor(None, read_launchers)
+        launcher = next((one for one in offered if one.name == named), None)
+        if launcher is None:
+            why = skipped.get(f"{named}.json")
+            return web.json_response({"note": f"{named} isn't a launcher {own_name()} offers"
+                                              + (f": {why}." if why else ".")}, status=400)
+        agent = launcher.agent
     match = next((f for f in await loop.run_in_executor(None, start_folders) if str(f) == folder), None)
     if match is None and typed:  # a path the user typed (and confirmed trusting): any folder of theirs that exists
         match = typed_folder(folder)
         if match is None:
             return web.json_response({"note": f"Not a folder of yours on {own_name()}: {folder}"}, status=400)
-    if match is None or agent not in tmux.available():
+    if match is None or (launcher is None and agent not in tmux.available()):
         return web.json_response({"note": f"Not a folder or agent {own_name()} offers."}, status=400)
     if model and settings and tmux.checked(agent, model, {str(k): str(v) for k, v in settings.items()}) is None:
         return web.json_response({"note": f"{agent} has no such setting for {model}."}, status=400)
@@ -2047,10 +2071,12 @@ async def crew_new(request: web.Request) -> web.Response:
              | {m["id"] for m in tmux.menu(agent)})
     if model and model not in known:
         return web.json_response({"note": f"{agent} has no model {model}."}, status=400)
-    tab = await loop.run_in_executor(None, tmux.start, agent, match, model,
-                                     {str(k): str(v) for k, v in settings.items()})
+    who = launcher.name if launcher else agent.capitalize()  # what the phone and its notices call it
+    tab = await loop.run_in_executor(None, functools.partial(tmux.start, agent, match, model,
+                                                             {str(k): str(v) for k, v in settings.items()},
+                                                             launcher=launcher))
     if not tab:
-        return web.json_response({"note": f"{agent} didn't start."}, status=500)
+        return web.json_response({"note": f"{who} didn't start."}, status=500)
     # A folder the agent doesn't trust yet makes it ask first: answered (once that exact question is on screen)
     # only when the user said yes on the phone (trust_answer), else it waits in tmux
     answer = await loop.run_in_executor(None, trust_answer, agent, match, typed or confirmed)
@@ -2063,23 +2089,36 @@ async def crew_new(request: web.Request) -> web.Response:
         if accepted:  # said on the phone too: a request from anything else on the tailnet can't do this unseen
             loop.run_in_executor(None, notice, f"{name} now trusts a folder",
                                  f"Started from a new chat, {name}'s trust question was answered yes for {match.name}.")
+    pid = await loop.run_in_executor(None, tmux.pane_pid, tab)
+    await loop.run_in_executor(None, spawned, lambda alive: [*alive[-49:], {"pane": tab.address, "pid": pid}])
+    log(HANDSFREE_LOG, f"started {agent}{f' from {launcher.name}' if launcher else ''} in {match} "
+                       f"(tmux {tab.address}) from the phone")
+    up = False
+    for _ in range(16):  # the pane alone is asked (cheap) until the agent runs in it, then the desktop once
+        if up := await loop.run_in_executor(None, desktop().terminals.agent_running, tab):
+            break
+        await asyncio.sleep(0.5)
+    failed = await loop.run_in_executor(None, tmux.launcher_failure, tab, launcher, up) if launcher else ""
     # Every start is told to the phone: the agent runs commands without asking (auto mode, Run Everything, Codex's
-    # reviewer), so one started by anything else on the tailnet can't go unseen
+    # reviewer), so one started by anything else on the tailnet can't go unseen. A launcher whose command has its
+    # own permission words runs with those (tmux.start adds none of Henchline's). A launcher that failed says why
     # Not awaited: a slow ntfy mustn't hold up the chat. Only the folder's name goes to ntfy.sh, never its path
     # One whose trust question was left unanswered runs nothing yet, and the phone is told that instead
     waits = answer is not None and not accepted
-    loop.run_in_executor(None, notice, f"{agent.capitalize()} started in {match.name}",
-                         f"From a new chat, in {match.name}. "
-                         + ("It is waiting at its trust question for that folder: `tmux attach -t henchline` to "
-                            "answer it." if waits else
-                            "It runs commands without asking; `tmux attach -t henchline` to watch."))
-    pid = await loop.run_in_executor(None, tmux.pane_pid, tab)
-    await loop.run_in_executor(None, spawned, lambda alive: [*alive[-49:], {"pane": tab.address, "pid": pid}])
-    log(HANDSFREE_LOG, f"started {agent} in {match} (tmux {tab.address}) from the phone")
-    for _ in range(16):  # the pane alone is asked (cheap) until the agent runs in it, then the desktop once
-        if await loop.run_in_executor(None, desktop().terminals.agent_running, tab):
-            break
-        await asyncio.sleep(0.5)
+    own = permissions.launcher_level(launcher)[1] if launcher else []
+    runs = (f"It runs with {who}'s own permission words ({' '.join(own)})" if own
+            else "It runs commands without asking")
+    if failed:  # a pane still running without the agent is left to look at; a dead one is already closed
+        there = await loop.run_in_executor(None, tmux.pane_there, tab)
+        said = failed + (" `tmux attach -t henchline` to look." if there else "")
+    elif waits:
+        said = "It is waiting at its trust question for that folder: `tmux attach -t henchline` to answer it."
+    else:
+        said = f"{runs}; `tmux attach -t henchline` to watch."
+    loop.run_in_executor(None, notice, f"{who} started in {match.name}", f"From a new chat, in {match.name}. {said}")
+    if failed:
+        log(HANDSFREE_LOG, f"launcher {launcher.name}: {failed}")
+        return web.json_response({"note": said}, status=500)
     # The pane is brand new: no record of that tab can be its agent (a pane id is reused after a tmux restart)
     for old in [s for s in recent_speakers() if s.tab == tab]:
         (SPEAKERS / f"{old.session}.json").unlink(missing_ok=True)
@@ -2087,7 +2126,7 @@ async def crew_new(request: web.Request) -> web.Response:
     found = next((s for s in recent_speakers() if s.tab == tab), None)
     if found:
         return web.json_response({"session": found.session, **await loop.run_in_executor(None, agents)})
-    return web.json_response({"note": f"{agent} started, but didn't show up: pull down to refresh."}, status=504)
+    return web.json_response({"note": f"{who} started, but didn't show up: pull down to refresh."}, status=504)
 
 
 # Words a Cursor model's listed name ends with that its /model picker doesn't use ("Claude Opus 5 1M Thinking" is
@@ -2142,6 +2181,7 @@ async def crew_models(request: web.Request) -> web.Response:
         # "Switch to Model Slug", found 2026-11-16 after its "cycle model" proved out of reach)
         switchable = ((agent == "claude" and bool(target.tab)) or target.in_cli_screen
                       or bool(cursor_bridge.chat_of(target.session)))
+        switchable = switchable and not target.launcher  # its launcher picks the model
         now = await loop.run_in_executor(None, model_in_use, target)
     else:
         now = ""
@@ -2756,6 +2796,8 @@ async def crew_model(request: web.Request) -> web.Response:
     if target is None or not (target.tab or cursor_bridge.chat_of(target.session)):
         return web.json_response({"note": "Only an agent in a terminal or a Cursor chat can switch models from here."},
                                  status=400)
+    if target.launcher:
+        return web.json_response({"note": f"Its model is set by {target.launcher}."}, status=400)
     loop = asyncio.get_running_loop()
     if target.in_editor:  # a Cursor editor chat: a model of Cursor's catalog and its settings, read back after
         why = await loop.run_in_executor(None, cursor_bridge.set_model, cursor_bridge.chat_of(target.session),

@@ -464,6 +464,10 @@ class Speaker:
     # tab (the user's idea, 2026-11-17: know an agent by its identity, not by how long it's been quiet). 0: not known
     pid: int = 0
     born: int = 0
+    # The launcher it was started from (voice/launchers.py), from HENCHLINE_LAUNCHER in its process's environment:
+    # then it is only ever resumed with that launcher's command (a local chat must not reopen on the cloud). Once
+    # known it is kept, even when a later process of the chat has no mark. "": the agent's own program
+    launcher: str = ""
 
     @classmethod
     def load(cls, path: Path) -> Speaker | None:
@@ -471,7 +475,7 @@ class Speaker:
         if not data.get("session") or not data.get("agent"):
             return None
         return cls(data["session"], data["agent"], data.get("where", ""), tab_from(data), data.get("at", 0.0),
-                   int(data.get("pid") or 0), int(data.get("born") or 0))
+                   int(data.get("pid") or 0), int(data.get("born") or 0), str(data.get("launcher") or ""))
 
     def pin(self) -> bool:
         """Notes the agent's process in its tab (it is running: it just spoke or called), again when it changed (the
@@ -481,6 +485,8 @@ class Speaker:
             return False
         from voice.agents import process, started
         from voice.desktop import current as desktop  # here: the desktop imports this module
+        from voice.launchers import HENCHLINE_LAUNCHER
+        from voice.resume import marked
 
         try:
             pid = desktop().terminals.agent_pid(self.tab)
@@ -495,6 +501,9 @@ class Speaker:
         if self.pid and self.born and started(self.pid) == self.born:
             return False  # its own process still runs elsewhere: the agent in this tab is another one
         self.pid, self.born = pid, born
+        if not self.launcher:  # read once: a launcher's chat stays one
+            with suppress(OSError):
+                self.launcher = marked(Path(f"/proc/{pid}/environ").read_bytes()).get(HENCHLINE_LAUNCHER, "")
         return True
 
     def save(self, path: Path) -> None:
@@ -572,9 +581,11 @@ class Speaker:
         return cursor_bridge.workspace_of(cursor_bridge.chat_of(self.session)) == window_where
 
     def spoken(self) -> str:
-        """How the agent is named out loud: "Claude, in pc diagnostics"."""
+        """How the agent is named out loud and on the phone: "Claude, in pc diagnostics"; a launcher's chat by the
+        launcher's name, as New chat showed it: "claude-local, in pc diagnostics"."""
+        who = self.launcher or self.agent.capitalize()
         where = self.where.replace("_", " ").replace("-", " ")
-        return f"{self.agent.capitalize()}, in {where}" if where else self.agent.capitalize()
+        return f"{who}, in {where}" if where else who
 
 
 def canceller_mic() -> str:

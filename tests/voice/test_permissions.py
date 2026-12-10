@@ -218,7 +218,7 @@ class Children(unittest.TestCase):
         self.assertEqual(permissions.level("codex", "ffffffff-1111-2222-3333-444444444444"), 0)
 
     def test_tmux_start_with_flags_replaces_the_new_chat_ones(self):
-        with mock.patch.object(tmux, "start_window", return_value=tmux.Tab()) as window:
+        with mock.patch.object(tmux, "_start_window", return_value=tmux.Tab()) as window:
             tmux.start("cursor", Path.home(), flags=[])
             self.assertEqual(window.call_args.args[2], ["cursor-agent"])
             tmux.start("claude", Path.home(), flags=["--permission-mode", "default"])

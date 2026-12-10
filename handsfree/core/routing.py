@@ -21,6 +21,7 @@ from typing import Callable
 
 from voice import snaps
 from voice.delivery import Delivery, Refusal
+from voice.launchers import HENCHLINE_LAUNCHER, read_launchers
 from voice.agents import SPOKEN_TO, identity, process, started
 from voice.desktop import Tab, current as desktop, cursor_bridge, cursor_titled, cursor_workspace
 from voice.state import (AWAY, BY_HANDSFREE, CALL_CUT_IN, CALL_HANGUP, CALL_INTERRUPT, CALL_PINNED, CALL_RING_NOTE,
@@ -186,22 +187,21 @@ def discover(agent: str, where: str | None, tabs: list | None = None, windows: l
             continue
         if where and not (squash(where) in squash(folder.name) or squash(folder.name) in squash(where)):
             continue
+        from voice import resume
+        try:
+            marks = resume.marked(Path(f"/proc/{pid}/environ").read_bytes())
+        except OSError:
+            marks = {}
         session = ""
         if agent == "claude":
             # Claude's live record follows --continue, --resume and /resume. Its environment may carry no id (or
             # the id Claude started with), which left a real chat known only by its folder and therefore unable to
             # be reached in a Cursor terminal.
-            from voice import resume
-            session = resume.claude_record(pid) or ""
-            try:
-                env = Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
-                key = b"CLAUDE_CODE_SESSION_ID="
-                session = session or next((e[len(key):].decode() for e in env if e.startswith(key)), "")
-            except OSError:
-                pass
+            session = resume.claude_record(pid) or marks.get(resume.MARK["claude"], "")
         _, key = identity(agent, session or str(folder))
+        # A launcher's chat says so in its environment (voice/launchers.py): then it is resumed only through it
         found.append(Speaker(key, agent, "home" if folder == Path.home() else folder.name, tab, pid=pid,
-                             born=started(pid)))
+                             born=started(pid), launcher=marks.get(HENCHLINE_LAUNCHER, "")))
     if agent == "cursor":  # the editor: its window title names its workspace
         for window in (desktop().windows("cursor") if windows is None else windows):
             name = cursor_workspace(window.title)
@@ -230,10 +230,12 @@ def discover_all() -> int:
                 if found.tab and copies[found.session] == 1:
                     changed = ((exact.where, exact.tab, exact.pid, exact.born)
                                != (found.where, found.tab, found.pid, found.born))
+                    marked = bool(found.launcher) and not exact.launcher  # once a launcher's, always: never cleared
                     stale = time.time() - exact.at >= SPEAKER_MEMORY
-                    if changed or stale:
+                    if changed or marked or stale:
                         exact.where, exact.tab = found.where, found.tab
                         exact.at, exact.pid, exact.born = found.at, found.pid, found.born
+                        exact.launcher = exact.launcher or found.launcher
                         exact.save(SPEAKERS / f"{exact.session}.json")
                         rebound += 1
                 continue
@@ -532,6 +534,15 @@ def place(speaker: Speaker) -> str:
     refused = resume_refusal(speaker.agent, chat)
     if refused:
         return refused  # reopened, it would run with more than it had
+    launcher = None
+    if speaker.launcher:
+        # A launcher's chat comes back only through that launcher: the agent's own program could reopen a local
+        # chat on the cloud. Read again now: the file may have changed or gone since the chat started
+        launcher = next((one for one in read_launchers()[0]
+                         if one.name == speaker.launcher and one.agent == speaker.agent), None)
+        if launcher is None:
+            return (f"That chat ran on {speaker.launcher}, which isn't a launcher for {speaker.agent.capitalize()} "
+                    "any more, so I didn't reopen it: resume it by hand.")
     note, token = _claim(chat)
     if note:
         held = _reserved_tab(chat)
@@ -544,7 +555,7 @@ def place(speaker: Speaker) -> str:
         return note
     published = False
     try:
-        tab = tmux.resume(speaker.agent, folder, chat)
+        tab = tmux.resume(speaker.agent, folder, chat, launcher)
         if not tab:
             return "That chat isn't running, and it didn't start in tmux."
         _write_reservation(chat, tab, token)
