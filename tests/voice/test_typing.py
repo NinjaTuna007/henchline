@@ -69,6 +69,20 @@ class EachPath(unittest.TestCase):
         self.assertNotIn("\t", words)
         self.assertEqual(enter, "\r")  # the one Enter, after the words
 
+    def test_konsole_words_left_in_a_box_are_one_paste_that_ends_once(self):
+        from voice.desktop import kde_x11
+        sent = []
+        with mock.patch.object(kde_x11, "qdbus_ok", side_effect=lambda *a: sent.append(a[3]) or True), \
+                mock.patch.object(kde_x11.time, "sleep"):
+            self.assertTrue(kde_x11.Konsole(mock.Mock()).type_line(Tab("org.kde.konsole", "/Sessions/1"), ATTACK,
+                                                                   enter=False))
+        [paste] = sent  # no Enter after it
+        self.assertTrue(paste.startswith("\x1b[200~") and paste.endswith("\x1b[201~"))
+        words = paste.removeprefix("\x1b[200~").removesuffix("\x1b[201~")
+        self.assertTrue(clean(words))
+        self.assertNotIn("\r", words)
+        self.assertIn("[201~", words)  # the words stay; only the ESC that would end the paste goes
+
     def test_a_clipboard_paste_carries_no_escape(self):
         class Fake(Desktop):
             def __init__(self):

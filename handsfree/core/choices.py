@@ -127,7 +127,7 @@ def claude_choices(speaker: Speaker, tab: Tab) -> list[dict]:
 
 def _press_one(question: dict, chosen: object, terminals: Terminals, tab: Tab) -> list[Callable[[], bool]]:
     """The presses that answer one question (see _press_choices). Raises ValueError, saying why to the user."""
-    from voice.desktop import cursor_term, tmux
+    from voice.desktop import cursor_term
     cursor = tab.owner == cursor_term.OWNER
     count = len(question["options"])
     name = question["header"] or question["question"]
@@ -156,9 +156,6 @@ def _press_one(question: dict, chosen: object, terminals: Terminals, tab: Tab) -
                          "Answer it on the laptop.")
     if not chosen:
         raise ValueError(f"{name}: pick at least one.")
-    if words and tab.owner != tmux.OWNER:  # only a paste reaches its box; elsewhere the words would be lost
-        raise ValueError(f"{name}: typed words for a question with several picks go only into a tmux pane from "
-                         "here. Answer it on the laptop.")
     presses = [lambda: terminals.press_keys(tab, "".join(map(str, numbers)))] if numbers else []
     if words:  # the paste ticks its box and leaves the highlight there: Tab goes to its Next, Enter moves on
         return [*presses,

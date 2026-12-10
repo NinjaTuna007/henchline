@@ -89,8 +89,13 @@ class Konsole(AnyTerminal):
         return foreground.isdigit() and any(p.agent for p in [process(int(foreground))] if p)
 
     def type_line(self, tab: Tab, text: str, again: bool = False, taken=None, enter: bool = True) -> bool:
+        if not enter:
+            # Words left in a box: a bracketed paste, which sendText passes on byte for byte. Claude takes only a
+            # paste into its question's "Type something" box; raw letters on a choice are ignored (measured,
+            # 2.1.332). Control characters gone first: an ESC[201~ in the words would end the paste early
+            return qdbus_ok(tab.owner, tab.address, "sendText", f"\x1b[200~{typeable(text)}\x1b[201~")
         # Plain keys, no paste around them: a carriage return in the words would submit early, so none get through
-        for chunk in (typeable(text, raw=True), *(["\r"] if enter else [])):
+        for chunk in (typeable(text, raw=True), "\r"):
             if not qdbus_ok(tab.owner, tab.address, "sendText", chunk):
                 return False
             time.sleep(TYPE_PAUSE)

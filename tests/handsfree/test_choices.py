@@ -106,10 +106,10 @@ class InACursorTerminal(unittest.TestCase):
 
 
 class InAKonsoleTab(unittest.TestCase):
-    def test_words_for_several_picks_need_a_paste(self):
+    def test_words_for_several_picks_are_pasted_as_in_tmux(self):
         self.assertEqual(pressed([FRUIT], [[2]], tab=KONSOLE), [("keys", "2"), ("keys", "\t"), ("keys", "1")])
-        with self.assertRaisesRegex(ValueError, "tmux pane"):
-            choices._press_choices([FRUIT], [[2, "kiwi"]], Keys(), KONSOLE)
+        self.assertEqual(pressed([FRUIT], [[2, "kiwi"]], tab=KONSOLE),
+                         [("keys", "2"), ("words", "kiwi", False), ("keys", "\t\r"), ("keys", "1")])
 
 
 class TmuxKeys(unittest.TestCase):

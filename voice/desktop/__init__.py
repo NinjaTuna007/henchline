@@ -92,7 +92,8 @@ class Terminals(ABC):
 
     @abstractmethod
     def type_line(self, tab: Tab, text: str, enter: bool = True) -> bool:
-        """Type the text into the tab, then Enter (none when enter is False: words left in a box on its screen)."""
+        """Type the text into the tab, then Enter (none when enter is False: words left in a box on its screen, as a
+        paste, the only way into Claude's question's "Type something" box)."""
 
     @abstractmethod
     def only_a_shell(self, window: Window) -> bool:
