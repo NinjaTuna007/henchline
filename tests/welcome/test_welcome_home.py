@@ -340,6 +340,7 @@ class Start(unittest.TestCase):
     def test_a_node_missing_from_greeters_refuses_to_start(self):
         with mock.patch.object(welcome, "load_settings", return_value=settings()), \
                 mock.patch.object(welcome, "machine_name", return_value="Kitchen-Pi"), \
+                mock.patch.object(welcome.shutil, "which", return_value="/usr/bin/tailscale"), \
                 mock.patch.object(welcome.sys, "argv", ["welcome_home.py"]):
             with self.assertRaisesRegex(SystemExit, "kitchen-pi"):
                 welcome.main()
