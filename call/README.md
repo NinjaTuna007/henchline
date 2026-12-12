@@ -28,8 +28,7 @@ https is done, and `voice-call init` writes it once (`./install.sh call` runs it
   `voice-call init --base-url https://this.computer.example:8790/ --tls own --listen 0.0.0.0:8790`. The app
   trusts the system's certificate authorities and the ones installed on the phone, never a bare self-signed
   server certificate: give it one from Let's Encrypt, or sign it with an authority of your own and install that
-  authority on the phone (Settings, Security, Install a certificate, CA certificate; not yet tried here), or use
-  a proxy.
+  authority on the phone (Settings, Security, Install a certificate, CA certificate), or use a proxy.
 
 The command line (`--listen`, `--host`, `--port`, `--behind-proxy`, `--cert`/`--key`) wins over host.json for one run. Welcome home
 still asks Tailscale where the phone is; nothing else does.
