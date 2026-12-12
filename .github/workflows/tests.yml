@@ -1,6 +1,7 @@
 # The unit tests, as tests/README.md runs them, on a plain Ubuntu: install.sh's own venv (./install.sh venv; apt
 # for PyQt5 and evdev, espeak-ng for the phone voice's phonemes, tmux for the agents' windows), no GPU, no
-# desktop, no microphone.
+# desktop, no microphone; and the Android app's unit tests. Not here: the desktop container test
+# (tests/generic_x11, needs Docker and a Fedora image) and anything on a phone.
 name: tests
 
 on:
@@ -28,3 +29,21 @@ jobs:
         run: ./install.sh venv
       - name: unit tests
         run: ~/.local/share/henchline/venv/bin/python3 -m unittest discover -s tests -t .
+
+  app:
+    # The Android app's unit tests (call/android/app/src/test), as `./gradlew testDebugUnitTest` runs them. Two
+    # downloads: the Android SDK pieces the build needs (platform 35, build tools), fetched by the Android Gradle
+    # plugin with the licences setup-android accepted, and sherpa-onnx's AAR from GitHub (fetchSherpa, on preBuild)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: android-actions/setup-android@v3
+      - uses: gradle/actions/setup-gradle@v4
+      - name: the app's unit tests
+        working-directory: call/android
+        run: ./gradlew --no-daemon testDebugUnitTest

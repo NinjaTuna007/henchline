@@ -48,7 +48,7 @@ On a call, a Claude Code hook (`call/hooks/mirror.sh`, added to `~/.claude/setti
 
 ## Certificates
 
-The app trusts only real certificates, so it needs an address with one: the `tailscale serve` address, or a proxy of yours with a real certificate (host.json's `tls: proxy`), not the self-signed one (`tls: own`, or `--host tailscale`).
+The app trusts the system's certificate authorities and the ones you install on the phone (Settings, Security, Install a certificate, CA certificate), never a bare self-signed server certificate. So it needs an address with a real certificate: the `tailscale serve` address, a proxy of yours with one (host.json's `tls: proxy`), or a certificate signed by your own authority installed on the phone (`tls: own` with `cert` and `key`; not yet tried here); not the self-signed one `./install.sh call` makes (`tls: own` without them, or `--host tailscale`).
 
 ## Icons and drawings
 

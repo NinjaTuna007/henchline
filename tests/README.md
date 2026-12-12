@@ -3,7 +3,7 @@
     ~/.local/share/henchline/venv/bin/python3 -m unittest discover -s tests -t .
 
 The same run happens on every push and pull request (`.github/workflows/tests.yml`), on a plain Ubuntu, in the
-venv `./install.sh venv` makes.
+venv `./install.sh venv` makes; a second job runs the Android app's unit tests (`./gradlew testDebugUnitTest`).
 
 Unit tests per piece, run with the private venv's Python (they need numpy and aiohttp from it). Each starts from
 `tests/sandbox.py`, which swaps HOME for a throwaway folder first, so nothing touches your real

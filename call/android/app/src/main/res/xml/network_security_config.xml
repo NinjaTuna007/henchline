@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The computers' certificates: the system's authorities, and the ones the user installed on this phone (Settings,
+     Security, Install a certificate, CA certificate), so a computer behind a proxy with a certificate from the user's
+     own authority is reached like one behind tailscale serve. Never a self-signed server certificate on its own. -->
+<network-security-config>
+    <base-config>
+        <trust-anchors>
+            <certificates src="system" />
+            <certificates src="user" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>
