@@ -2,9 +2,11 @@
 # Install or remove the pieces, each on its own:
 #   ./install.sh ptt|talkback|handsfree|call|agents|welcome|all ...
 #   ./install.sh remove ptt|talkback|handsfree|call|agents|welcome|all ...
+#   ./install.sh venv          (the venv with every piece's packages alone: what the tests need)
 # Python packages go into one private venv (~/.local/share/henchline/venv);
 # nothing is installed into the system or the user's own Python. Removing a
-# piece leaves the venv, voice models and wake-word recordings in place.
+# piece leaves the venv, voice models and wake-word recordings in place
+# (./install.sh remove venv removes the venv).
 set -eu
 root=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
 share="$HOME/.local/share"
@@ -17,6 +19,7 @@ apt_dir=/usr/lib/python3/dist-packages
 snippet_name="agents/AGENTS-snippet.md"  # how ~/.claude/CLAUDE.md imports the agent rules
 
 say() { printf '%s\n' "$*"; }
+usage() { sed -n '2,/^set -eu$/{/^set -eu$/!p}' "$0" | sed 's/^# \{0,1\}//'; }  # the header above, up to set -eu
 
 # --- the private venv -------------------------------------------------------
 
@@ -64,7 +67,26 @@ with_gpu() {  # the CUDA libraries, only with an NVIDIA GPU
   if command -v nvidia-smi >/dev/null; then pip_install cuda; fi
 }
 
+pip_handsfree() {  # hands-free's packages: Whisper and the wake word
+  pip_install ptt handsfree
+  # openwakeword without its tflite dependency, which has no Python 3.12 build: only its ONNX models are used
+  venv_python -m pip install -q --no-deps openwakeword==0.6.0
+}
+
 # --- the pieces --------------------------------------------------------------
+
+install_venv() {  # the venv with every piece's packages and nothing else: the unit tests' interpreter (CI runs this)
+  make_venv
+  need_apt
+  pip_install ptt talkback call
+  pip_handsfree
+  say "The venv has every piece's packages: $venv"
+}
+
+remove_venv() {
+  rm -rf "$venv"
+  say "The venv removed ($venv); the pieces' units still point at it: ./install.sh remove them, or ./install.sh venv"
+}
 
 install_ptt() {
   make_venv
@@ -141,9 +163,8 @@ install_handsfree() {  # the call needs it too: once is enough
   handsfree_done=1
   install_talkback
   need_apt
-  pip_install ptt handsfree
+  pip_handsfree
   with_gpu
-  venv_python -m pip install -q --no-deps openwakeword==0.6.0  # its tflite dependency has no Python 3.12 build
   venv_python -c 'from openwakeword.utils import download_models; download_models(model_names=["none"])' >/dev/null 2>&1 ||
     { say "Wake word feature models: download failed (offline?). Run ./install.sh handsfree again later."; exit 1; }
   # "hey Jarvis": openWakeWord's published model, a wake word that needs no recordings of your voice
@@ -189,30 +210,37 @@ install_call() {
   (cd "$root" && venv_python -m voice.phonevoice prepare >/dev/null 2>&1) &&
     say "Phone voice: Jenny is ready for the phone (Voices, then Phone, in the app's call menu)" ||
     say "The phone voice didn't download (offline?): the phone plays the laptop's voice. Run ./install.sh call again later."
-  for tool in tailscale openssl; do
-    command -v "$tool" >/dev/null || { say "The call page needs $tool"; exit 1; }
-  done
-  tls="$share/henchline/call"
-  if [ ! -s "$tls/cert.pem" ]; then  # its own certificate; the phone accepts it once
-    mkdir -p "$tls"
-    ip=$(tailscale ip -4 | head -n 1)
-    name=$(tailscale status --json | venv_python -c 'import json, sys; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))')
-    openssl req -x509 -newkey rsa:2048 -nodes -days 825 -keyout "$tls/key.pem" -out "$tls/cert.pem" \
-      -subj "/CN=$name" -addext "subjectAltName=IP:$ip,DNS:$name" 2>/dev/null
-    chmod 600 "$tls/key.pem"
-  fi
+  command -v openssl >/dev/null || { say "The call page needs openssl"; exit 1; }
   mkdir -p "$bin" "$units"
   ln -sfn "$root/call/server.py" "$bin/voice-call"
+  # host.json: this computer's identity and address for the phones. From Tailscale when it is here; without it the
+  # address and how https is done are yours to say, once, and the server waits for that
+  venv_python "$root/call/server.py" init || { say "Then run ./install.sh call again"; exit 1; }
+  tls="$share/henchline/call"
+  if [ ! -s "$tls/cert.pem" ]; then  # its own certificate, for when there is no https name in front
+    mkdir -p "$tls"
+    # the certificate names this machine on the tailnet when it is on one (the one reader of `tailscale status`:
+    # call/tailscale.py), else by its hostname alone
+    set -- $(cd "$root" && venv_python -c 'from call import tailscale
+me = tailscale.self_node(); print(tailscale.ipv4_in(me), tailscale.name_in(me))')
+    if [ $# -eq 2 ]; then ip=$1; name=$2; names="IP:$ip,DNS:$name"; else name=$(hostname -s); names="DNS:$name"; fi
+    openssl req -x509 -newkey rsa:2048 -nodes -days 825 -keyout "$tls/key.pem" -out "$tls/cert.pem" \
+      -subj "/CN=$name" -addext "subjectAltName=$names" 2>/dev/null
+    chmod 600 "$tls/key.pem"
+  fi
   install -m 644 "$root/call/system/call.service" "$units/call.service"
   systemctl --user daemon-reload
   systemctl --user enable call.service
   systemctl --user restart call.service
-  # 8790 is voice/state.py's CALL_PORT (a shell script cannot read it)
-  if tailscale serve status 2>/dev/null | grep -q ":8790"; then
-    say "Call page: https://$(tailscale status --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))')/ on your phone, then Call."
+  # Pairing is the first step: a computer with host.json lets only paired phones in ("browser_page": true in
+  # host.json opens the browser call page without pairing). The code is good for five minutes, and `voice-call
+  # pair` shows a new one; a phone already paired keeps working, so a rerun shows no code
+  paired=$(venv_python "$root/call/server.py" devices list 2>/dev/null | awk '$2 == "active"' | grep -c . || true)
+  if [ "$paired" -gt 0 ]; then
+    say "Phones paired: $paired (voice-call pair adds one)"
   else
-    say "Call page: https://$(tailscale ip -4 | head -n 1):8790 on your phone (accept the certificate once), then Call."
-    say "For a proper address and certificate: sudo tailscale set --operator=\$USER, then systemctl --user restart call"
+    say "Pair your phone now (Henchline: Settings, Computers, Pair a computer). Later: voice-call pair"
+    venv_python "$root/call/server.py" pair
   fi
 }
 
@@ -425,13 +453,13 @@ remove_welcome() {
 # --- arguments ---------------------------------------------------------------
 
 action=install
-for arg in "$@"; do case "$arg" in -h|--help) sed -n '2,7p' "$0"; exit 0 ;; esac; done
+for arg in "$@"; do case "$arg" in -h|--help) usage; exit 0 ;; esac; done
 if [ "${1:-}" = remove ]; then action=remove; shift; fi
-if [ $# -eq 0 ]; then sed -n '2,7p' "$0"; exit 1; fi
+if [ $# -eq 0 ]; then usage; exit 1; fi
 for piece in "$@"; do
   case "$piece" in
-    all) set -- ptt talkback handsfree agents; break ;;  # the call needs Tailscale: ./install.sh call
-    ptt|talkback|handsfree|call|agents|welcome) ;;
+    all) set -- ptt talkback handsfree agents; break ;;  # the call needs a phone paired: ./install.sh call
+    ptt|talkback|handsfree|call|agents|welcome|venv) ;;
     *) say "Unknown piece: $piece"; exit 1 ;;
   esac
 done

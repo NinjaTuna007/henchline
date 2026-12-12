@@ -1,0 +1,30 @@
+# The unit tests, as tests/README.md runs them, on a plain Ubuntu: install.sh's own venv (./install.sh venv; apt
+# for PyQt5 and evdev, espeak-ng for the phone voice's phonemes, tmux for the agents' windows), no GPU, no
+# desktop, no microphone.
+name: tests
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  unit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      PYTHONNOUSERSITE: "1"  # as install.sh's -s: nothing from a user site, so pip puts every package in the venv
+    steps:
+      - uses: actions/checkout@v4
+      - name: apt packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3-venv python3-pyqt5 python3-evdev espeak-ng tmux
+      - name: pip cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: pip-${{ runner.os }}-${{ hashFiles('requirements/*.txt') }}
+      - name: the venv, as install.sh makes it
+        run: ./install.sh venv
+      - name: unit tests
+        run: ~/.local/share/henchline/venv/bin/python3 -m unittest discover -s tests -t .

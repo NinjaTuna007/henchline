@@ -216,16 +216,55 @@ def call() -> list[Check]:
     enabled, active = unit_state("call.service")
     phone_voice = all((PHONE_VOICE / name).is_file() for name in PHONE_VOICE_FILES)
     phone_asr = all((PHONE_ASR / name).is_file() for name in PHONE_ASR_FILES)
-    rc, ip = run("tailscale", "ip", "-4")
-    _, served = run("tailscale", "serve", "status")
-    return [
+    from call.host_config import DEFAULT_CONFIG, HostConfig, Tls, serve_target  # standard library only, like voice/state.py
+    from call import tailscale
+    from voice.state import CALL_PORT
+    host = None
+    host_detail = f"{DEFAULT_CONFIG} is not there: the browser page alone, open to every device on the tailnet"
+    host_fix = "voice-call init"
+    if DEFAULT_CONFIG.exists():
+        try:
+            host = HostConfig.load(DEFAULT_CONFIG)
+        except ValueError as exc:
+            host_detail, host_fix = str(exc), f"fix {DEFAULT_CONFIG}"
+    lets_in = bool(host) and (host.browser_page or host.capabilities.get("legacy_routes", False))
+    if host and not lets_in:  # the server refuses to start on it (server.mount_api_v1)
+        host_detail = 'nothing gets in: neither "legacy_routes": true in capabilities nor "browser_page": true'
+        host_fix = f"fix {DEFAULT_CONFIG}"
+    elif host:
+        host_detail = host.base_url + (", browser page open to any Origin" if host.browser_page else "")
+    checks = [
         check("call", "web server packages in the venv", ok, err, "./install.sh call"),
-        check("call", "Tailscale up (the phone reaches the page through it)", rc == 0, ip.splitlines()[0] if ip else "",
-              "sudo tailscale up"),
-        check("call", "the page's certificate", (CALL_TLS / "cert.pem").exists(), str(CALL_TLS), "./install.sh call"),
-        check("call", "a proper address (tailscale serve, a real certificate)", ":8790" in served,
-              next((line for line in served.splitlines() if line.startswith("https://")), "self-signed instead"),
-              "sudo tailscale set --operator=$USER; systemctl --user restart call", warn_only=True),
+        check("call", "host.json (this computer's address for the phones)", lets_in, host_detail, host_fix),
+    ]
+    tls = host.tls if host else Tls.TAILSCALE
+    if tls is Tls.TAILSCALE:  # the phone reaches the page through Tailscale; the other modes need none
+        me = tailscale.self_node()
+        ip, name, root = tailscale.ipv4_in(me), tailscale.name_in(me), tailscale.serve_root()
+        address, port = host.listen if host and host.listen else (ip, CALL_PORT)
+        served = root == serve_target(address, port)
+        if served:
+            serve_detail = f"https://{name}/"
+        elif root is None:
+            serve_detail = "tailscale serve won't answer, so self-signed instead"
+        else:
+            serve_detail = f"tailscale serve has {root or 'nothing'}, so self-signed instead"
+        checks += [
+            check("call", "Tailscale up (the phone reaches the page through it)", bool(ip), ip,
+                  "sudo tailscale up, or host.json's tls: own or proxy"),
+            check("call", "a proper address (tailscale serve, a real certificate)", served, serve_detail,
+                  "sudo tailscale set --operator=$USER; systemctl --user restart call", warn_only=True),
+        ]
+        if host and name:  # the phones were told base_url: the serve name, or they reach nothing
+            same = host.base_url == f"https://{name}/"
+            checks.append(check("call", "host.json's base_url is the tailscale serve name", same,
+                                host.base_url if same else f"{host.base_url}, not https://{name}/",
+                                f"fix {DEFAULT_CONFIG}: base_url https://{name}/", warn_only=True))
+    if tls is not Tls.PROXY:
+        cert = host.cert if host and host.cert else CALL_TLS / "cert.pem"
+        cert_fix = f"fix {DEFAULT_CONFIG}" if host and host.cert else "./install.sh call"  # install.sh makes only its own
+        checks.append(check("call", "the page's certificate", cert.is_file(), str(cert), cert_fix))
+    return checks + [
         check("call", "the phone's own voice (Piper Jenny, for the phone to download)", phone_voice,
               "" if phone_voice else "missing: the phone can only play the laptop's voice",
               f"{PYTHON} -m voice.phonevoice prepare (in {ROOT})", warn_only=True),
@@ -237,7 +276,8 @@ def call() -> list[Check]:
     ]
 
 
-PIECES = {"ptt": ptt, "talkback": talkback, "handsfree": handsfree, "call": call, "agents": agents}
+PIECES = {"ptt": ptt, "talkback": talkback, "handsfree": handsfree, "call": call, "agents": agents,
+          "venv": lambda: []}  # the venv alone (./install.sh venv): common() already checks it, for every piece
 
 
 def main() -> int:
