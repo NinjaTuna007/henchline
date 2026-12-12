@@ -17,7 +17,9 @@ import org.json.JSONObject
  * so a computer that doesn't check signatures sees it exactly as before.
  *
  * Installed on each OkHttp client that talks to a computer, as a network interceptor: each hop is signed for its own
- * address, so a redirect never carries a signature somewhere else. With multi-host off (or before Android 13), for any
+ * address, so a redirect never carries a signature somewhere else. The call socket's client (CallService) installs it
+ * as an application interceptor instead: OkHttp runs no network interceptors on a WebSocket upgrade. With multi-host
+ * off (or before Android 13), for any
  * address that isn't a paired computer offering it, or while that computer's removal is pending, a request goes out
  * unchanged. No dedupe on these routes: a retry is signed afresh, and runs again, as an unsigned retry always has.
  */
