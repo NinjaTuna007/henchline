@@ -1,4 +1,4 @@
-"""The versioned, signed host API (/api/v1), mounted only when the server is started with --api-v1.
+"""The versioned, signed host API (/api/v1), mounted whenever the server has a host.json.
 
 Every route but health, the descriptor and the pairing claim needs a request signed by an enrolled phone
 (call/auth.py). Every mutation is idempotent: the phone's request ID is reserved in host.sqlite3 before

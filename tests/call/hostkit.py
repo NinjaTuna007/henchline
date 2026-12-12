@@ -21,16 +21,28 @@ OTHER_HOST_ID = "00000000-0000-4000-8000-000000000002"
 AUTHORITY = "host-a.example.ts.net"
 
 
-def config(folder: Path | None = None, **changes) -> HostConfig:
+def raw(folder: Path | None = None, **changes) -> dict:
+    """A host.json's contents, with its database and key in folder (a throwaway one by default), plus changes."""
     folder = Path(folder or tempfile.mkdtemp(dir=sandbox.HOME))
-    raw = {
+    contents = {
         "host_id": HOST_ID, "label": "Host A", "base_url": f"https://{AUTHORITY}/",
         "tls_authority": AUTHORITY, "descriptor_seq": 3, "updated_at": "2026-11-21T12:00:00Z",
         "capabilities": {"chat": True, "calls": False},
         "database": str(folder / "host.sqlite3"), "key_file": str(folder / "keys/host.ed25519"),
     }
-    raw.update(changes)
-    return HostConfig.from_dict(raw)
+    contents.update(changes)
+    return contents
+
+
+def config(folder: Path | None = None, **changes) -> HostConfig:
+    return HostConfig.from_dict(raw(folder, **changes))
+
+
+def write(folder: Path, **changes) -> Path:
+    """That host.json written to folder, for a command that reads the file: its path."""
+    path = folder / "host.json"
+    path.write_text(json.dumps(raw(folder, **changes)))
+    return path
 
 
 def ed25519_key():

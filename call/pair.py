@@ -1,4 +1,4 @@
-"""Host signing identity and local pairing-code command."""
+"""Host signing identity, the host.json `init` command and the local pairing-code command."""
 
 from __future__ import annotations
 
@@ -12,8 +12,13 @@ import time
 from pathlib import Path
 
 from call.canonical import b64url, canonical_json, fingerprint, rfc3339
-from call.host_config import DEFAULT_CONFIG, HostConfig
+from call.host_config import (DEFAULT_CONFIG, HostConfig, Tls, initialize, listen_text, machine_name, network_settings,
+                              serve_target)
+from call import tailscale
 from call.host_store import PAIRING_LIFETIME, HostStore
+from voice.state import CALL_PORT
+
+INIT_CAPABILITIES = {"chat": True, "legacy_routes": True}  # what a host.json made by `init` offers paired phones
 
 
 class HostSigner:
@@ -80,6 +85,78 @@ class HostSigner:
         }
         descriptor["signature"] = b64url(self.sign(canonical_json(descriptor)))
         return descriptor
+
+
+WITHOUT_TAILSCALE_HINT = (
+    "say where the phones reach this computer, and how https is done:\n"
+    "  voice-call init --base-url https://this.computer.example/ --tls proxy"
+    "   (plain http on 127.0.0.1:%d; your proxy does https)\n"
+    "  voice-call init --base-url https://this.computer.example:%d/ --tls own --listen 0.0.0.0:%d"
+    "   (its own certificate: a real one as cert and key in host.json; the self-signed one install.sh call makes "
+    "serves a browser, not the app)" % (CALL_PORT, CALL_PORT, CALL_PORT))
+
+
+def init_main(argv: list[str]) -> int:
+    """`voice-call init`: this computer's host.json, written once (an existing one is kept and shown). Without
+    --base-url it is this computer's `tailscale serve` name, once the call server's address is behind it
+    (tailscale.serve, the same write the server does at every start), and nothing else: the Henchline app takes
+    no other certificate. Without that the address and --tls are the user's to give. install.sh call runs it
+    before the server starts, so a fresh install takes only paired phones."""
+    parser = argparse.ArgumentParser(prog="voice-call init", description="Write this computer's host.json: its "
+                                     "identity and address for the phones, once")
+    parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
+    parser.add_argument("--base-url", default="", metavar="URL",
+                        help="the https address phones reach this computer at (default: from Tailscale)")
+    parser.add_argument("--label", default="", help="what this computer is called on the phone (default: its name)")
+    parser.add_argument("--tls", type=Tls, choices=list(Tls),
+                        help="tailscale (default with Tailscale): `tailscale serve` in front, its own certificate when "
+                             "Tailscale won't; own: its own certificate (install.sh makes one); proxy: plain http on "
+                             "loopback, the proxy serving the address does https")
+    parser.add_argument("--listen", metavar="ADDRESS:PORT",
+                        help="listen exactly here (default: the Tailscale address, or loopback behind a proxy)")
+    args = parser.parse_args(argv)
+    if args.config.exists():
+        try:
+            config = HostConfig.load(args.config)
+        except ValueError as exc:
+            print(f"{exc}: fix {args.config}", file=sys.stderr)
+            return 1
+        print(f"{args.config} is already there: {config.label} at {config.base_url}")
+        return 0
+    base_url, tls = args.base_url, args.tls
+    me = tailscale.self_node()  # once: the address, the name and (for a blank label) the machine's name come from it
+    if not base_url:
+        if tls not in (None, Tls.TAILSCALE):  # the one address init finds by itself is the `tailscale serve` name
+            print(f"--tls {tls} needs --base-url: the address your proxy or certificate answers at", file=sys.stderr)
+            return 1
+        tls = Tls.TAILSCALE
+        try:  # the settings as host.json would check them, before `tailscale serve` is pointed anywhere
+            settings = network_settings({"tls": tls, **({"listen": args.listen} if args.listen else {})})
+        except ValueError as exc:
+            print(f"not written: {exc}", file=sys.stderr)
+            return 1
+        address, port = settings.listen or (tailscale.ipv4_in(me), CALL_PORT)
+        name = tailscale.name_in(me)
+        if not name or not address:
+            why_not = "no Tailscale name or address (is it installed and up? sudo tailscale up)"
+        else:
+            why_not = tailscale.serve(serve_target(address, port))
+        if why_not:
+            print(f"{why_not}; or {WITHOUT_TAILSCALE_HINT}", file=sys.stderr)
+            return 1
+        base_url = f"https://{name}/"
+    if tls is None:
+        print(f"with --base-url, say how https is done: --tls {', '.join(t.value for t in Tls)}", file=sys.stderr)
+        return 1
+    try:
+        config = initialize(args.config, label=args.label or machine_name(me), base_url=base_url,
+                            capabilities=INIT_CAPABILITIES, tls=tls, listen=args.listen)
+    except ValueError as exc:
+        print(f"not written: {exc}", file=sys.stderr)
+        return 1
+    listening = f", listening on {listen_text(*config.listen)}" if config.listen else ""
+    print(f"{args.config}: {config.label} at {config.base_url} (tls {config.tls}{listening})")
+    return 0
 
 
 def devices_main(argv: list[str]) -> int:

@@ -53,6 +53,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(REPO / "handsfree/core"), str(REPO)]  # routing (hands-free's core/), and voice/ and call/
 
 from call.host_config import machine_name  # noqa: E402
+from call import tailscale  # noqa: E402
 from voice.state import AWAY, KOKORO_MODELS, STATE, in_call, read_json, set_away, write_json  # noqa: E402
 
 SETTINGS = Path.home() / ".config/henchline/welcome-home.json"
@@ -63,7 +64,7 @@ CONFIRM_LOOKS = 2  # answers in a row that make an outing or an arrival: one rel
 MAX_MISSED_LOOKS = 4  # more periods than this since the last look, at start: this node was off
 PHONE_PING = (1, 5)  # count, seconds: one ping, as the home server's script always did
 GREETER_PING = (3, 3)  # count, seconds: a few, as the first pong to a just-woken peer often goes through a relay
-STATUS_WAIT_S = 10  # `tailscale status --json`, local: anything slower means tailscaled is stuck
+PING_SLACK_S = 10  # `tailscale ping` beyond its own --timeout: the command's start, and its last answer's print
 SAY_WAIT_S = 30  # talkback only queues the line; it returns well within this
 CLIP_PLAY_S = 60  # the longest a welcome clip may play
 EXIT_NO_RESTART = 2  # a settings mistake, or no tailscale: the unit doesn't restart on it (RestartPreventExitStatus)
@@ -170,7 +171,7 @@ def ping(node: str, count: int, timeout_s: int) -> str:
     """`tailscale ping` output ('' when it hangs). With count > 1 it stops at the first direct pong."""
     try:
         done = subprocess.run(["tailscale", "ping", "-c", str(count), "--timeout", f"{timeout_s}s", node],
-                              capture_output=True, text=True, timeout=count * timeout_s + STATUS_WAIT_S)
+                              capture_output=True, text=True, timeout=count * timeout_s + PING_SLACK_S)
     except subprocess.TimeoutExpired:
         return ""
     complaint = done.stderr.strip().splitlines()[:1]  # tailscaled down says so here; a silent phone too, once
@@ -183,10 +184,8 @@ def ping(node: str, count: int, timeout_s: int) -> str:
 def offline(node: str) -> bool:
     """Tailscale lists exactly one peer by that name (as machine_name spells it: MagicDNS, else its host name), and it
     is offline."""
-    try:
-        status = json.loads(subprocess.run(["tailscale", "status", "--json"],
-                                           capture_output=True, text=True, timeout=STATUS_WAIT_S).stdout)
-    except (subprocess.TimeoutExpired, ValueError, OSError):
+    status = tailscale.status()
+    if not status:
         return False
     peers = [p for p in (status.get("Peer") or {}).values()
              if node in (str(p.get("DNSName") or "").split(".")[0].lower(), str(p.get("HostName") or "").lower())]

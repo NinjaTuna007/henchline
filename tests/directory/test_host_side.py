@@ -190,10 +190,10 @@ def _publish_many(args):
 
 class ServerFlag(unittest.TestCase):
     def test_heartbeats_need_the_api(self):
-        from tests.call.test_loopback_mode import Startup
-        started, _, code, err = Startup.start(Startup(), "--behind-tailscale-serve", "--directory-heartbeat")
-        self.assertEqual((started, code), (None, 2))
-        self.assertIn("needs --api-v1", err)
+        from tests.call.test_loopback_mode import start
+        started, _, code, err = start("--behind-proxy", "--directory-heartbeat")
+        self.assertEqual((started, code), (None, 1))
+        self.assertIn("cannot read host config", err)
 
 
 if __name__ == "__main__":

@@ -14,6 +14,46 @@ from call.host_config import HostConfig
 from tests.call import hostkit
 
 
+class Network(unittest.TestCase):
+    """host.json's listen, tls, cert, key and browser_page: read, defaulted and checked against each other."""
+
+    def test_the_defaults(self):
+        config = hostkit.config()
+        self.assertEqual((config.listen, config.tls, config.cert, config.key, config.browser_page),
+                         (None, host_config.Tls.TAILSCALE, None, None, False))
+
+    def test_each_setting(self):
+        config = hostkit.config(listen="[::1]:8795", tls="proxy", browser_page=True)
+        self.assertEqual((config.listen, config.tls, config.browser_page), (("::1", 8795), host_config.Tls.PROXY, True))
+        config = hostkit.config(tls="own", cert="~/c.pem", key="~/k.pem")
+        self.assertEqual((config.cert, config.key), (Path("~/c.pem").expanduser(), Path("~/k.pem").expanduser()))
+
+    def test_settings_that_clash(self):
+        for settings in ({"tls": "serve"}, {"listen": "8790"}, {"listen": "::1:8790"}, {"cert": "c.pem"},
+                         {"tls": "proxy", "cert": "c.pem", "key": "k.pem"}, {"cert": "c.pem", "key": "k.pem"},
+                         {"tls": "tailscale", "listen": "100.64.0.7:8791"},
+                         {"tls": "proxy", "listen": "0.0.0.0:8790"},
+                         {"browser_page": "yes"}):
+            with self.subTest(settings=settings):
+                with self.assertRaises(ValueError):
+                    hostkit.config(**settings)
+
+    def test_initialize_writes_only_the_network_settings_given(self):
+        folder = Path(tempfile.mkdtemp(dir=sandbox.HOME))
+        config = host_config.initialize(folder / "host.json", label="M", base_url="https://m.example/",
+                                        capabilities={}, tls=host_config.Tls.PROXY, listen=None)
+        self.assertEqual((config.tls, config.listen), (host_config.Tls.PROXY, None))
+        self.assertNotIn("listen", json.loads((folder / "host.json").read_text()))
+
+
+class ListenText(unittest.TestCase):
+    def test_round_trips_through_listen_address(self):
+        for text in ("127.0.0.1:8790", "[::1]:8795", "0.0.0.0:8790"):
+            with self.subTest(text=text):
+                self.assertEqual(host_config.listen_text(*host_config.listen_address(text)), text)
+        self.assertEqual(host_config.serve_target("::1", 8790), "http://[::1]:8790")
+
+
 class Initialize(unittest.TestCase):
     def setUp(self):
         self.folder = Path(tempfile.mkdtemp(dir=sandbox.HOME))
@@ -64,7 +104,7 @@ def tailnet(name: str | None = None, *, missing: bool = False):
         if missing:
             raise FileNotFoundError(argv[0])
         return subprocess.CompletedProcess(argv, 0, json.dumps({"Self": {"HostName": name}}), "")
-    return mock.patch.object(host_config.subprocess, "run", side_effect=run)
+    return mock.patch("call.tailscale.subprocess.run", side_effect=run)
 
 
 class Label(unittest.TestCase):
@@ -92,7 +132,7 @@ class Label(unittest.TestCase):
 
     def test_without_tailscale_the_hostname(self):
         for patch in (tailnet(missing=True), tailnet(""),
-                      mock.patch.object(host_config.subprocess, "run",
+                      mock.patch("call.tailscale.subprocess.run",
                                         side_effect=subprocess.TimeoutExpired("tailscale", 2))):
             with self.subTest(patch=patch), patch, \
                     mock.patch.object(host_config.socket, "gethostname", return_value="desk.local"):

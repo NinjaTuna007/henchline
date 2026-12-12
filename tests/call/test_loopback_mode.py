@@ -1,5 +1,7 @@
 """call/server.py's command line: behind someone else's https name it stays on loopback and never runs
-`tailscale`; without the new flags it does exactly what it did; `backup` copies the host database."""
+`tailscale`; without host.json or flags: the Tailscale address behind `tailscale serve`, the browser page alone;
+with host.json its listen and tls say where and how, the signed API is on and only paired phones get in unless
+browser_page says otherwise; `init` writes host.json; `backup` copies the host database."""
 
 import contextlib
 import importlib.util
@@ -19,68 +21,76 @@ except ImportError:
     raise unittest.SkipTest("aiohttp missing: run with ~/.local/share/henchline/venv/bin/python3")
 
 from call.host_store import HostStore
+from tests.call import hostkit
 
 spec = importlib.util.spec_from_file_location("call_server_cli", sandbox.REPO / "call/server.py")
 server = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(server)
 
 
+def start(*argv, tailscale_ip="100.64.0.7", serve_ok=True):
+    """main() with argv; returns (run_app kwargs or None, the tailscale commands run, exit code, stderr).
+    tailscale_ip: what `tailscale status` lists as this machine's address ("" for none); serve_ok: whether
+    `tailscale serve --bg` is taken."""
+    commands = []
+
+    def run(cmd, *a, **k):
+        commands.append(cmd)
+        if cmd[:2] == ["tailscale", "status"]:
+            return mock.Mock(stdout=json.dumps({"Self": {"TailscaleIPs": [tailscale_ip] if tailscale_ip else []}}),
+                             stderr="", returncode=0)
+        return mock.Mock(stdout="", stderr="", returncode=0 if serve_ok else 1)
+
+    started = {}
+    err = io.StringIO()
+    with mock.patch("call.tailscale.subprocess.run", side_effect=run), \
+            mock.patch.object(server, "pactl", return_value=""), \
+            mock.patch.object(server, "in_call", return_value=False), \
+            mock.patch.object(server.web, "run_app", side_effect=lambda app, **kw: started.update(kw)), \
+            mock.patch("sys.argv", ["voice-call", *argv]), contextlib.redirect_stderr(err):
+        try:
+            code = server.main()
+        except SystemExit as exc:
+            code = exc.code
+    return (started or None), [c for c in commands if c and c[0] == "tailscale"], code, err.getvalue()
+
+
 class Startup(unittest.TestCase):
-    def start(self, *argv, tailscale_ip="100.64.0.7\n", serve_ok=True):
-        """main() with argv; returns (run_app kwargs or None, the tailscale commands run, exit code, stderr)."""
-        commands = []
-
-        def run(cmd, *a, **k):
-            commands.append(cmd)
-            out = tailscale_ip if cmd[:2] == ["tailscale", "ip"] else ""
-            return mock.Mock(stdout=out, stderr="", returncode=0 if serve_ok else 1)
-
-        started = {}
-        err = io.StringIO()
-        with mock.patch.object(server.subprocess, "run", side_effect=run), \
-                mock.patch.object(server, "pactl", return_value=""), \
-                mock.patch.object(server, "in_call", return_value=False), \
-                mock.patch.object(server.web, "run_app", side_effect=lambda app, **kw: started.update(kw)), \
-                mock.patch("sys.argv", ["voice-call", *argv]), contextlib.redirect_stderr(err):
-            try:
-                code = server.main()
-            except SystemExit as exc:
-                code = exc.code
-        return (started or None), [c for c in commands if c and c[0] == "tailscale"], code, err.getvalue()
-
-    def test_behind_serve_is_loopback_http_with_no_tailscale_at_all(self):
-        started, tailscale, code, _ = self.start("--behind-tailscale-serve")
-        self.assertEqual(code, 0)
-        self.assertEqual(tailscale, [])
-        self.assertEqual((started["host"], started["port"], started["ssl_context"]), ("127.0.0.1", 8790, None))
+    def test_behind_proxy_is_loopback_http_with_no_tailscale_at_all(self):
+        for flag in ("--behind-proxy", "--behind-tailscale-serve"):  # the old spelling still works in a unit
+            with self.subTest(flag=flag):
+                started, tailscale, code, _ = start(flag)
+                self.assertEqual(code, 0)
+                self.assertEqual(tailscale, [])
+                self.assertEqual((started["host"], started["port"], started["ssl_context"]), ("127.0.0.1", 8790, None))
 
     def test_behind_serve_on_a_chosen_loopback_port(self):
         for listen, host in (("127.0.0.1:8795", "127.0.0.1"), ("[::1]:8795", "::1")):
             with self.subTest(listen=listen):
-                started, tailscale, code, _ = self.start("--behind-tailscale-serve", "--listen", listen)
+                started, tailscale, code, _ = start("--behind-proxy", "--listen", listen)
                 self.assertEqual((code, tailscale), (0, []))
                 self.assertEqual((started["host"], started["port"]), (host, 8795))
 
     def test_behind_serve_refuses_anything_but_loopback(self):
         for listen in ("0.0.0.0:8790", "100.64.0.7:8790", "[::]:8790", "localhost:8790"):
             with self.subTest(listen=listen):
-                started, tailscale, code, err = self.start("--behind-tailscale-serve", "--listen", listen)
+                started, tailscale, code, err = start("--behind-proxy", "--listen", listen)
                 self.assertEqual((started, tailscale, code), (None, [], 2))
                 self.assertIn("loopback", err)
 
     def test_behind_serve_refuses_a_certificate(self):
-        started, _, code, _ = self.start("--behind-tailscale-serve", "--cert", "c.pem", "--key", "k.pem")
+        started, _, code, _ = start("--behind-proxy", "--cert", "c.pem", "--key", "k.pem")
         self.assertEqual((started, code), (None, 2))
 
     def test_malformed_listen_addresses(self):
         for listen in ("8790", "127.0.0.1:", "127.0.0.1:99999", "::1:8790", ":8790"):
             with self.subTest(listen=listen):
-                self.assertEqual(self.start("--listen", listen)[2], 2)
+                self.assertEqual(start("--listen", listen)[2], 2)
 
     def test_the_default_still_puts_itself_behind_serve(self):
-        started, tailscale, code, _ = self.start()
+        started, tailscale, code, _ = start()
         self.assertEqual(code, 0)
-        self.assertEqual(tailscale[0], ["tailscale", "ip", "-4"])
+        self.assertEqual(tailscale[0], ["tailscale", "status", "--json"])
         self.assertIn(["tailscale", "serve", "--bg", "--https=443", "http://100.64.0.7:8790"], tailscale)
         self.assertEqual((started["host"], started["port"], started["ssl_context"]), ("100.64.0.7", 8790, None))
 
@@ -89,17 +99,218 @@ class Startup(unittest.TestCase):
         with mock.patch.object(server.ssl, "create_default_context") as context:
             tls.mkdir(parents=True, exist_ok=True)
             (tls / "cert.pem").write_text("x")
+            (tls / "key.pem").write_text("x")
             try:
-                started, tailscale, code, _ = self.start("--listen", "100.64.0.7:8790")
+                started, tailscale, code, _ = start("--listen", "100.64.0.7:8790")
             finally:
                 (tls / "cert.pem").unlink()
+                (tls / "key.pem").unlink()
         self.assertEqual((code, tailscale), (0, []))
         self.assertIs(started["ssl_context"], context.return_value)
 
 
+class FromHostJson(unittest.TestCase):
+    """host.json decides: the signed API is on, only paired phones get in, and listen/tls say where and how."""
+
+    def setUp(self):
+        self.folder = Path(tempfile.mkdtemp(dir=sandbox.HOME))
+        self.config = self.folder / "host.json"
+        server.SIGNED_ONLY = False
+        self.addCleanup(setattr, server, "SIGNED_ONLY", False)
+
+    def host(self, **settings):
+        hostkit.write(self.folder, capabilities={"chat": True, "legacy_routes": True}, **settings)
+        return "--config", str(self.config)
+
+    def test_a_proxy_host_is_loopback_http_signed_only_with_no_tailscale(self):
+        started, tailscale, code, _ = start(*self.host(tls="proxy"))
+        self.assertEqual((code, tailscale), (0, []))
+        self.assertEqual((started["host"], started["port"], started["ssl_context"]), ("127.0.0.1", 8790, None))
+        self.assertTrue(server.SIGNED_ONLY)
+        self.assertEqual(server.SIGNED_ORIGIN, f"https://{hostkit.AUTHORITY}")
+
+    def test_a_proxy_host_listens_where_told(self):
+        started, _, code, _ = start(*self.host(tls="proxy", listen="[::1]:8795"))
+        self.assertEqual((code, started["host"], started["port"]), (0, "::1", 8795))
+
+    def test_an_own_certificate_host_never_runs_tailscale(self):
+        cert, key = self.folder / "c.pem", self.folder / "k.pem"
+        cert.write_text("x")
+        key.write_text("x")
+        with mock.patch.object(server.ssl, "create_default_context") as context:
+            started, tailscale, code, _ = start(*self.host(tls="own", listen="192.168.1.9:8790",
+                                                                cert=str(cert), key=str(key)))
+        self.assertEqual((code, tailscale), (0, []))
+        self.assertEqual((started["host"], started["port"]), ("192.168.1.9", 8790))
+        context.return_value.load_cert_chain.assert_called_once_with(cert, key)
+
+    def test_the_tailscale_host_puts_itself_behind_serve(self):
+        started, tailscale, code, _ = start(*self.host())
+        self.assertEqual(code, 0)
+        self.assertIn(["tailscale", "serve", "--bg", "--https=443", "http://100.64.0.7:8790"], tailscale)
+        self.assertEqual((started["host"], started["ssl_context"]), ("100.64.0.7", None))
+        self.assertTrue(server.SIGNED_ONLY)
+
+    def test_browser_page_lets_the_origin_in(self):
+        _, _, code, _ = start(*self.host(tls="proxy", browser_page=True))
+        self.assertEqual(code, 0)
+        self.assertFalse(server.SIGNED_ONLY)
+
+    def test_signed_only_can_still_be_asked_for(self):
+        _, _, code, _ = start(*self.host(tls="proxy", browser_page=True), "--signed-only")
+        self.assertEqual(code, 0)
+        self.assertTrue(server.SIGNED_ONLY)
+
+    def test_the_command_line_wins_over_host_json(self):
+        started, tailscale, code, _ = start(*self.host(tls="proxy"), "--behind-proxy", "--listen", "127.0.0.1:9000")
+        self.assertEqual((code, started["port"]), (0, 9000))
+        tls = server.CALL_TLS
+        tls.mkdir(parents=True, exist_ok=True)
+        for name in ("cert.pem", "key.pem"):
+            (tls / name).write_text("x")
+            self.addCleanup((tls / name).unlink)
+        with mock.patch.object(server.ssl, "create_default_context"):
+            started, tailscale, code, _ = start(*self.host(tls="proxy"), "--listen", "100.64.0.7:8790")
+        self.assertEqual((code, tailscale, started["host"]), (0, [], "100.64.0.7"))
+
+    def test_a_certificate_for_a_proxy_host_is_refused_not_dropped(self):
+        started, _, code, err = start(*self.host(tls="proxy"), "--cert", "c.pem", "--key", "k.pem")
+        self.assertEqual((started, code), (None, 2))
+        self.assertIn("proxy", err)
+
+    def test_port_on_the_command_line_wins_over_listen(self):
+        started, _, code, _ = start(*self.host(tls="proxy", listen="127.0.0.1:8795"), "--port", "9000")
+        self.assertEqual((code, started["host"], started["port"]), (0, "127.0.0.1", 9000))
+
+    def test_port_off_the_calls_under_tls_tailscale_is_refused_on_the_command_line_too(self):
+        for argv in (("--port", "8791"), ("--host", "serve", "--port", "8791")):
+            with self.subTest(argv=argv):
+                started, _, code, err = start(*argv)
+                self.assertEqual((started, code), (None, 2))
+                self.assertIn("8790", err)
+        started, _, code, err = start(*self.host(), "--port", "8791")
+        self.assertEqual((started, code), (None, 2))
+        for argv in (("--host", "tailscale"), ("--host", "serve"), ()):  # a certificate in hand: own, any port
+            with self.subTest(argv=argv):
+                started, tailscale, code, _ = start(*argv, "--port", "8791", "--cert", "c.pem", "--key", "k.pem")
+                self.assertEqual((code, [c for c in tailscale if c[:2] == ["tailscale", "serve"]]), (1, []))  # files missing
+
+    def test_listen_on_the_command_line_is_exact_behind_a_proxy_too(self):
+        started, _, code, _ = start("--behind-proxy", "--listen", "127.0.0.1:8795", "--port", "9000")
+        self.assertEqual((code, started["port"]), (0, 8795))
+
+    def test_a_certificate_file_that_is_not_there_is_named(self):
+        started, _, code, err = start(*self.host(tls="own", listen="127.0.0.1:8795", cert="/nowhere/c.pem",
+                                                 key="/nowhere/k.pem"))
+        self.assertEqual((started, code), (None, 1))
+        self.assertIn("/nowhere/c.pem", err)
+
+    def test_a_broken_host_json_does_not_start(self):
+        started, _, code, err = start(*self.host(tls="proxy", cert="c.pem", key="k.pem"))
+        self.assertEqual((started, code), (None, 1))
+        self.assertIn("tls own", err)
+
+    def test_no_tailscale_address_names_the_way_out(self):
+        started, _, code, err = start(*self.host(), tailscale_ip="")
+        self.assertEqual((started, code), (None, 1))
+        self.assertIn(f'"tls": "own" or "proxy" in {self.config}', err)
+        started, _, code, err = start(tailscale_ip="")
+        self.assertEqual((started, code), (None, 1))
+        self.assertIn("voice-call init", err)
+
+
+class Init(unittest.TestCase):
+    """`voice-call init` writes host.json once: from Tailscale, or from the address and tls given."""
+
+    STATUS = json.dumps({"Self": {"DNSName": "m.tailnet.ts.net.", "TailscaleIPs": ["100.64.0.7"]}})
+
+    def setUp(self):
+        self.folder = Path(tempfile.mkdtemp(dir=sandbox.HOME))
+        self.config = self.folder / "host.json"
+
+    def init(self, *argv, tailscale=True, serves=True):
+        """serves=False: `tailscale serve --bg` is refused, as for a user who is not Tailscale's operator (its
+        status is a read any user may do, so that one answers either way)."""
+        def run(cmd, *a, **k):
+            if not tailscale:
+                raise FileNotFoundError("tailscale")
+            if cmd[:2] == ["tailscale", "status"]:
+                return mock.Mock(stdout=self.STATUS, returncode=0)
+            if cmd[:3] == ["tailscale", "serve", "--bg"]:
+                return mock.Mock(stdout="", stderr="Access denied: serve config denied", returncode=0 if serves else 1)
+            return mock.Mock(stdout="", stderr="", returncode=0)
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch("call.tailscale.subprocess.run", side_effect=run), \
+                mock.patch("sys.argv", ["voice-call", "init", "--config", str(self.config), *argv]), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = server.main()
+        return code, out.getvalue(), err.getvalue()
+
+    def written(self):
+        return json.loads(self.config.read_text())
+
+    def test_from_tailscale_serve_the_name(self):
+        code, out, _ = self.init()
+        self.assertEqual(code, 0)
+        self.assertEqual(self.config.stat().st_mode & 0o777, 0o600)
+        written = self.written()
+        self.assertEqual((written["base_url"], written["tls"]), ("https://m.tailnet.ts.net/", "tailscale"))
+        self.assertEqual(written["capabilities"], {"chat": True, "legacy_routes": True})
+        self.assertNotIn("listen", written)
+        self.assertIn("https://m.tailnet.ts.net/", out)
+
+    def test_a_refused_serve_writes_nothing_and_says_what_tailscale_said(self):
+        code, _, err = self.init(serves=False)  # the app takes no self-signed address, and this file is kept
+        self.assertEqual((code, self.config.exists()), (1, False))
+        self.assertIn("Access denied: serve config denied", err)
+
+    def test_a_port_tls_tailscale_refuses_is_refused_before_tailscale_serve_is_pointed_at_it(self):
+        with mock.patch("call.tailscale.serve") as serve:
+            code, _, err = self.init("--listen", "100.64.0.7:8791")
+        self.assertEqual((code, self.config.exists(), serve.call_count), (1, False, 0))
+        self.assertIn("8790", err)
+
+    def test_the_serve_target_is_the_address_being_written(self):
+        commands = []
+        with mock.patch("call.tailscale.serve", side_effect=lambda target: commands.append(target) or ""):
+            code, _, _ = self.init("--listen", "100.64.0.9:8790")
+        self.assertEqual((code, commands), (0, ["http://100.64.0.9:8790"]))
+        self.assertEqual(self.written()["listen"], "100.64.0.9:8790")
+
+    def test_without_tailscale_the_address_and_tls_are_the_users(self):
+        code, _, err = self.init(tailscale=False)
+        self.assertEqual((code, self.config.exists()), (1, False))
+        self.assertIn("voice-call init --base-url https://this.computer.example/ --tls proxy", err)
+        code, _, err = self.init("--base-url", "https://home.example/", tailscale=False)
+        self.assertEqual((code, self.config.exists()), (1, False))
+        self.assertIn("--tls", err)
+        code, _, err = self.init("--tls", "proxy")  # Tailscale here, but its address is not the proxy's
+        self.assertEqual((code, self.config.exists()), (1, False))
+        self.assertIn("--base-url", err)
+        code, _, _ = self.init("--base-url", "https://home.example/", "--tls", "proxy", "--listen", "127.0.0.1:8791",
+                               "--label", "Spare", tailscale=False)
+        self.assertEqual(code, 0)
+        written = self.written()
+        self.assertEqual((written["base_url"], written["tls"], written["listen"], written["label"]),
+                         ("https://home.example/", "proxy", "127.0.0.1:8791", "Spare"))
+
+    def test_settings_that_clash_write_nothing(self):
+        code, _, err = self.init("--base-url", "https://home.example/", "--tls", "proxy", "--listen", "0.0.0.0:8790",
+                                 tailscale=False)
+        self.assertEqual((code, self.config.exists()), (1, False))
+        self.assertIn("loopback", err)
+
+    def test_an_existing_host_json_is_kept(self):
+        self.init()
+        before = self.config.read_text()
+        code, out, _ = self.init("--base-url", "https://other.example/", "--tls", "own")
+        self.assertEqual((code, self.config.read_text()), (0, before))
+        self.assertIn("already there", out)
+
+
 class Commands(unittest.TestCase):
     def test_api_v1_without_a_host_identity_refuses_to_start(self):
-        started, _, code, err = Startup.start(Startup(), "--behind-tailscale-serve", "--api-v1")
+        started, _, code, err = start("--behind-proxy", "--api-v1")
         self.assertEqual((started, code), (None, 1))
         self.assertIn("--api-v1: cannot read host config", err)
 

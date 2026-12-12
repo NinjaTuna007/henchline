@@ -1,28 +1,32 @@
 #!/usr/bin/env -S sh -c 'exec "$HOME/.local/share/henchline/venv/bin/python3" -E -s "$0" "$@"'
 """A phone call with the agents: a web page that streams the phone's mic in and talkback out.
 
+    call/server.py                       (host.json says where to listen and how: voice-call init)
     call/server.py [--port 8790] [--host serve|tailscale|ADDRESS] [--cert PEM --key PEM]
-    call/server.py --behind-tailscale-serve [--listen 127.0.0.1:8790]
-    call/server.py [...] --api-v1
+    call/server.py --behind-proxy [--listen 127.0.0.1:8790]
+    call/server.py init | pair | devices list | devices revoke DEVICE_ID
     call/server.py backup --output FILE
-    call/server.py pair | devices list | devices revoke DEVICE_ID
     call/server.py directory enroll | status | heartbeat | withdraw   (and --directory-heartbeat)
 
-With --behind-tailscale-serve it listens on loopback in plain http and never runs
-`tailscale`: whoever installed the https name in front of it owns that route.
+With ~/.config/henchline/host.json (voice-call init; install.sh call writes it)
+the signed host API is on and the server's own routes take only requests a
+paired phone signed, unless host.json says "browser_page": true. Its "listen"
+and "tls" say where the socket is and how https is done: "tailscale" (the
+default: behind `tailscale serve` at https://<this machine's Tailscale name>/
+with a real certificate, once Tailscale lets this user configure it, `sudo
+tailscale set --operator=$USER`; until then its own certificate on the Tailscale
+address, which the phone's browser accepts once), "own" (its own certificate,
+install.sh call makes one, or "cert" and "key"), or "proxy" (plain http on
+loopback: whoever serves base_url does https, and owns that route). Without
+host.json it is the browser call page alone, on the Tailscale address: your own
+devices (and programs on this machine) reach it and nothing else.
 `backup` copies the host database (the multi-host identity's device keys and
 request ledger) to FILE, consistently, without stopping anything.
 
-It listens on this machine's Tailscale address, so your own devices (and
-programs on this machine) reach it and nothing else does. In front of it,
-`tailscale serve` gives https://<this machine's Tailscale name>/ with a real
-certificate, once Tailscale lets this user configure it (`sudo tailscale set
---operator=$USER`, once); until then the page has its own certificate
-(install.sh call makes one; the phone accepts it once). Open the address and tap
-Call. While a call is up, two virtual sinks exist: the phone's mic is played
-into PHONE_MIC, whose monitor hands-free listens to, and talkback plays into
-PHONE_SPEAKER, whose monitor is streamed back to the phone. The phone's
-browser cancels its own echo. One call at a time.
+Open the address and tap Call. While a call is up, two virtual sinks exist: the
+phone's mic is played into PHONE_MIC, whose monitor hands-free listens to, and
+talkback plays into PHONE_SPEAKER, whose monitor is streamed back to the phone.
+The phone's browser cancels its own echo. One call at a time.
 """
 
 from __future__ import annotations
@@ -59,9 +63,10 @@ sys.path[:0] = [str(HERE.parent), str(HERE.parent / "handsfree/core")]  # voice/
 import routing  # noqa: E402
 import choices  # noqa: E402  (Claude's questions on its screen, answered from the phone)
 from routing import Heard  # noqa: E402
+from call.host_config import DEFAULT_CONFIG, LOOPBACK, HostConfig, Tls, listen_address, own_name, require_call_port, serve_target  # noqa: E402
+from call import tailscale  # noqa: E402
 from voice import phoneasr, phonevoice
-from call.auth import SIGNED  # noqa: E402  (a name only: the signed API itself loads with --api-v1)
-from call.host_config import own_name  # noqa: E402  (this computer's name, in notes the phone shows)
+from call.auth import SIGNED  # noqa: E402  (a name only: the signed API itself loads with host.json)
 from voice import chains, commands, cursor_cli, files, grok_acp, minions, permissions, pickup, plans, reminders, snaps, spool, screenshot, subagents, usage, voices, workflows  # noqa: E402
 from voice.agents import AGENT_VOICES, DEFAULT_VOICE  # noqa: E402
 from voice.delivery import Refusal  # noqa: E402
@@ -862,18 +867,18 @@ def usage_limit_note(target: Speaker) -> str:
         return ""
 
 
-SIGNED_ORIGIN = ""   # with --api-v1: this host's own address (host.json), for requests a paired phone signed
-SIGNED_ONLY = False  # --signed-only: these routes take only signed requests (no Origin-only access)
-CALL_LEDGER = None   # with --api-v1 and chat: keeps each line said on a call in host.sqlite3 (api_v1.record_call_line)
+SIGNED_ORIGIN = ""   # with host.json: this host's own address (base_url), for requests a paired phone signed
+SIGNED_ONLY = False  # with host.json, unless browser_page: these routes take only signed requests
+CALL_LEDGER = None   # with host.json and chat: keeps each line said on a call in host.sqlite3 (api_v1.record_call_line)
 
 
 def trusted(request: web.Request) -> None:
     """Only the call page, or Henchline, which sends the page's own Origin. Browsers let any web page open a
     WebSocket or post a form to any address: without this, a page on some other site, open on the phone, could
-    type into the agents' terminals. Not a password: a program on the tailnet can send any Origin. Only your
-    own devices reaching the Tailscale address is the real boundary.
-    With --api-v1, a request signed by a paired phone was checked before the route ran (api_v1.guard_legacy):
-    that phone, by its key, revocable on its own. With --signed-only, nothing else is let in."""
+    type into the agents' terminals. Not a password: a program on the network can send any Origin. Only your
+    own devices reaching the server (the Tailscale address, or the proxy in front of it) is the real boundary.
+    With host.json, a request signed by a paired phone was checked before the route ran (api_v1.guard_legacy):
+    that phone, by its key, revocable on its own, and nothing else is let in unless host.json says browser_page."""
     if request.get(SIGNED) is not None:
         # host.json's address only when none is recorded: the call page's own Origin wins, so a base_url
         # spelled differently never makes the two take turns rewriting it
@@ -3644,27 +3649,6 @@ def closed_how(ws, here: bool) -> str:
     return ", ".join(parts)
 
 
-def serve(address: str, port: int) -> bool:
-    """Put the page behind `tailscale serve` (https on this machine's Tailscale name, a real certificate).
-
-    The proxy points at the Tailscale address, not 127.0.0.1, so the page's own socket stays where it was:
-    reachable from your devices (and, as any address of this machine, from programs on it), and nothing
-    more. False when Tailscale won't (`sudo tailscale set --operator=$USER` lets this user configure it,
-    once) or its https root already serves something else, which is left alone.
-    """
-    target = f"http://{address}:{port}"
-    status = subprocess.run(["tailscale", "serve", "status"], capture_output=True, text=True).stdout
-    root = re.search(r"\|-- / proxy (\S+)", status)
-    if root and root.group(1) != target:
-        log(HANDSFREE_LOG, f"tailscale serve already proxies {root.group(1)}: left alone, own certificate instead")
-        return False
-    done = subprocess.run(["tailscale", "serve", "--bg", "--https=443", target], capture_output=True, text=True)
-    if done.returncode != 0:
-        log(HANDSFREE_LOG, f"tailscale serve refused ({done.stderr.strip()[:120]}): own certificate instead")
-        return False
-    return True
-
-
 REMIND_EVERY = 10.0  # seconds between looks for due reminders
 WORKFLOWS_EVERY = 10.0  # seconds between looks at Claude's workflow runs
 CHOICES_EVERY = 5.0  # seconds between looks for Claude's multiple-choice questions while the user is away
@@ -3855,19 +3839,65 @@ async def reminders_cancel(request: web.Request) -> web.Response:
     return web.json_response({"ok": reminders.cancel(rid)})
 
 
-LOOPBACK = {"127.0.0.1", "::1"}  # addresses, not a name a resolver could change
+def listen_argument(text: str) -> tuple[str, int]:
+    """--listen ADDRESS:PORT, as host_config.listen_address reads it."""
+    try:
+        return listen_address(text)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc))
 
 
-def listen_address(text: str) -> tuple[str, int]:
-    """ADDRESS:PORT (an IPv6 address in brackets, [::1]:8790) → (address, port)."""
-    host, sep, port = text.rpartition(":")
-    if not sep or not host or not port.isdigit() or not 0 < int(port) < 65536:
-        raise argparse.ArgumentTypeError(f"expected ADDRESS:PORT, got {text!r}")
-    if host.startswith("[") and host.endswith("]"):
-        host = host[1:-1]
-    elif ":" in host:
-        raise argparse.ArgumentTypeError("put an IPv6 address in brackets: [::1]:8790")
-    return host, int(port)
+class Endpoint(NamedTuple):
+    """Where the server listens and how it does https (Tls). host None: this machine's Tailscale address,
+    looked up at start."""
+    tls: Tls
+    host: str | None
+    port: int
+    cert: Path | None
+    key: Path | None
+
+
+def endpoint(args: argparse.Namespace, config: HostConfig | None) -> Endpoint:
+    """The command line first (--behind-proxy, --listen, --host, --port, --cert), then host.json's listen, tls,
+    cert and key, then behind `tailscale serve` on the Tailscale address. ValueError when they clash (a
+    certificate for a proxy host, a proxy off loopback); the port rule for tailscale is the caller's
+    (require_call_port on the result)."""
+    cert, key = args.cert, args.key
+    if (cert is None) != (key is None):
+        raise ValueError("--cert and --key go together")
+    if args.behind_proxy:
+        if cert is not None:
+            raise ValueError("--behind-proxy serves plain http: https is the proxy's job")
+        config_listen = config.listen if config is not None and config.tls is Tls.PROXY else None
+        host, port = args.listen or config_listen or ("127.0.0.1", CALL_PORT)
+        if host not in LOOPBACK:  # plain http reachable off this machine would bypass the proxy's TLS
+            raise ValueError("--behind-proxy listens on loopback only (127.0.0.1 or [::1])")
+        if args.listen is None and args.port:
+            port = args.port
+        return Endpoint(Tls.PROXY, host, port, None, None)
+    if config is not None:  # host.json's own certificate holds wherever the command line puts the socket
+        cert, key = cert or config.cert, key or config.key
+    if args.listen is not None:
+        return Endpoint(Tls.OWN, *args.listen, cert, key)
+    # A certificate in hand is served as it is, never `tailscale serve` (which brings its own): tls own
+    tailscale_or_own = Tls.OWN if cert is not None else Tls.TAILSCALE
+    config_listen = config.listen if config is not None else None
+    host, port = config_listen or (None, CALL_PORT)
+    if args.port:
+        port = args.port
+    if args.host is not None:
+        if args.host == "serve":
+            return Endpoint(tailscale_or_own, None, port, cert, key)
+        return Endpoint(Tls.OWN, None if args.host == "tailscale" else args.host, port, cert, key)
+    if config is None:
+        return Endpoint(tailscale_or_own, None, port, cert, key)
+    if config.tls is Tls.PROXY:
+        if cert is not None:
+            raise ValueError(f"{args.config} says tls proxy (plain http, https is the proxy's job): no --cert")
+        return Endpoint(Tls.PROXY, host or "127.0.0.1", port, None, None)
+    if config.tls is Tls.TAILSCALE and tailscale_or_own is Tls.TAILSCALE:
+        return Endpoint(Tls.TAILSCALE, host, port, None, None)
+    return Endpoint(Tls.OWN, host, port, cert, key)
 
 
 def backup_main(argv: list[str]) -> int:
@@ -3929,24 +3959,24 @@ class LocalHost:
 STREAMED = frozenset({"/share/file", "/voice-note"})  # uploads read as they come: see api_v1.guard_legacy
 
 
-def mount_api_v1(app: web.Application, heartbeats: bool = False, signed_only: bool = False) -> str:
-    """--api-v1: the signed host API beside the legacy routes, from ~/.config/henchline/host.json. "" or why not.
+def mount_api_v1(app: web.Application, config: HostConfig, heartbeats: bool = False, signed_only: bool = False) -> str:
+    """The signed host API beside the legacy routes, for the host config (host.json) read. "" or why not.
     heartbeats (--directory-heartbeat): also keep this host listed in the directory it was enrolled with.
-    signed_only (--signed-only): the legacy routes' Origin check lets in only requests a paired phone signed."""
+    signed_only (--signed-only, or host.json without browser_page): the legacy routes' Origin check lets in only
+    requests a paired phone signed."""
     global SIGNED_ORIGIN, SIGNED_ONLY, CALL_LEDGER
     from call import api_v1
-    from call.host_config import HostConfig
     from call.host_store import HostStore
     from call.pair import HostSigner
     try:
-        config = HostConfig.load()
         config.validate_private_paths()
         signer = HostSigner.load_or_create(config.key_file)
         store = HostStore(config.database)
     except (OSError, ValueError, RuntimeError) as exc:
         return str(exc)
     if signed_only and not config.capabilities.get("legacy_routes"):
-        return '--signed-only needs "legacy_routes": true in host.json\'s capabilities (else no phone gets in)'
+        return ('only paired phones get in (signed-only), which needs "legacy_routes": true in host.json\'s '
+                'capabilities; or "browser_page": true to let the call page\'s Origin in')
     api = api_v1.setup(app, config, store, LocalHost(), signer)
     api_v1.guard_legacy(app, STREAMED)
     SIGNED_ORIGIN = config.base_url.rstrip("/")
@@ -3973,52 +4003,63 @@ def main() -> int:
     if sys.argv[1:2] == ["directory"]:
         from call import directory_client
         return directory_client.main(sys.argv[2:])
-    if sys.argv[1:2] in (["pair"], ["devices"]):
+    if sys.argv[1:2] in (["init"], ["pair"], ["devices"]):
         from call import pair
-        return (pair.main if sys.argv[1] == "pair" else pair.devices_main)(sys.argv[2:])
+        return {"init": pair.init_main, "pair": pair.main, "devices": pair.devices_main}[sys.argv[1]](sys.argv[2:])
     parser = argparse.ArgumentParser(
         prog="voice-call", description="The call server: the phone's call page and the Henchline app's laptop side.",
         formatter_class=argparse.RawDescriptionHelpFormatter, epilog="""also (each with its own --help):
+  voice-call init                     write this computer's host.json (its address for the phones), once
   voice-call pair [--json]            show a five-minute code that pairs a phone
   voice-call devices list | revoke ID the paired phones, and removing one
   voice-call backup --output FILE     a private copy of the host database
   voice-call directory enroll | status | heartbeat | withdraw
                                       this host in a directory of hosts (a preview)""")
-    parser.add_argument("--port", type=int, default=CALL_PORT)
+    parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG,
+                        help="host.json: this computer's identity, address and network settings (voice-call init)")
+    parser.add_argument("--port", type=int, help=f"default {CALL_PORT}, or host.json's listen")
     parser.add_argument("--cert", type=Path, help="serve https with this certificate (and --key): a self-signed one\n"
                         "works when `tailscale serve` is not available; the phone accepts it once")
     parser.add_argument("--key", type=Path)
-    parser.add_argument("--host", default="serve",
-                        help="serve (default): behind `tailscale serve`, at https://<this machine's Tailscale name>/ "
-                             "with a real certificate, falling back to `tailscale` when this user may not configure "
-                             "Tailscale; tailscale: this machine's Tailscale address, with its own certificate. "
-                             "Either way the socket is on the Tailscale address: your devices reach it")
-    parser.add_argument("--listen", type=listen_address, metavar="ADDRESS:PORT",
-                        help="listen exactly here (instead of --host/--port); no `tailscale` lookup")
-    parser.add_argument("--behind-tailscale-serve", action="store_true",
+    parser.add_argument("--host",
+                        help="serve: behind `tailscale serve`, at https://<this machine's Tailscale name>/ with a real "
+                             "certificate, falling back to `tailscale` when this user may not configure Tailscale; "
+                             "tailscale: this machine's Tailscale address, with its own certificate; ADDRESS: listen "
+                             "there with its own certificate. Default: host.json's listen and tls, else serve")
+    parser.add_argument("--listen", type=listen_argument, metavar="ADDRESS:PORT",
+                        help="listen exactly here, with its own certificate (--behind-proxy for plain http), instead "
+                             "of --host/--port or host.json; no `tailscale` lookup")
+    parser.add_argument("--behind-proxy", "--behind-tailscale-serve", action="store_true", dest="behind_proxy",
                         help="plain http on loopback (default 127.0.0.1:%d) behind an https name someone else "
-                             "set up: never runs `tailscale`, never adds or removes its route" % CALL_PORT)
+                             "serves (`tailscale serve`, Caddy, nginx...): never runs `tailscale`" % CALL_PORT)
     parser.add_argument("--api-v1", action="store_true",
-                        help="also serve the signed host API (/api/v1) for paired phones; needs host.json")
+                        help="the signed host API (/api/v1) for paired phones: on by itself once host.json exists")
     parser.add_argument("--directory-heartbeat", action="store_true",
-                        help="with --api-v1: a signed heartbeat a minute to the directory this host was enrolled "
+                        help="with host.json: a signed heartbeat a minute to the directory this host was enrolled "
                              "with (voice-call directory enroll); nothing when not enrolled")
     parser.add_argument("--signed-only", action="store_true",
-                        help="with --api-v1: the server's own routes take only requests signed by a paired phone "
-                             "(host.json must offer legacy_routes); the browser call page stops working")
+                        help="the server's own routes take only requests signed by a paired phone (host.json must "
+                             "offer legacy_routes): on by itself with host.json, unless it says browser_page; "
+                             "the browser call page stops working")
     args = parser.parse_args()
-    if args.signed_only and not args.api_v1:
-        parser.error("--signed-only needs --api-v1 (the phones' keys are paired there)")
-    if args.directory_heartbeat and not args.api_v1:
-        parser.error("--directory-heartbeat needs --api-v1 (it advertises that API's descriptor)")
-    if args.behind_tailscale_serve:
-        if args.cert or args.key:
-            parser.error("--behind-tailscale-serve serves plain http: https is the proxy's job")
-        args.listen = args.listen or ("127.0.0.1", CALL_PORT)
-        if args.listen[0] not in LOOPBACK:  # plain http reachable off this machine would bypass the proxy's TLS
-            parser.error("--behind-tailscale-serve listens on loopback only (127.0.0.1 or [::1])")
-    if args.listen:
-        args.host, args.port = args.listen
+    config = None
+    if args.config.exists():
+        try:
+            config = HostConfig.load(args.config)
+        except ValueError as exc:
+            print(f"{exc}: fix {args.config}", file=sys.stderr)
+            return 1
+    elif args.api_v1 or args.signed_only or args.directory_heartbeat:
+        flag = "--api-v1" if args.api_v1 else "--signed-only" if args.signed_only else "--directory-heartbeat"
+        print(f"{flag}: cannot read host config {args.config}: not there (voice-call init)", file=sys.stderr)
+        return 1
+    args.signed_only = args.signed_only or (config is not None and not config.browser_page)
+    try:
+        where = endpoint(args, config)
+        if where.tls is Tls.TAILSCALE:
+            require_call_port(where.port)
+    except ValueError as exc:
+        parser.error(str(exc))
     if in_call():  # another server has a call up: starting would repoint the proxy away from it
         print("a call is up on another call server; not starting", file=sys.stderr)
         return 1
@@ -4081,30 +4122,38 @@ def main() -> int:
     app.on_cleanup.append(stop_watchers)
     app.router.add_post("/crew/model", crew_model)
     app.router.add_get("/files/{secret}/{name}", sent_file)
-    if args.api_v1 and (why := mount_api_v1(app, args.directory_heartbeat, args.signed_only)):
-        print(f"--api-v1: {why}", file=sys.stderr)
+    if config is not None and (why := mount_api_v1(app, config, args.directory_heartbeat, args.signed_only)):
+        print(f"{args.config}: {why}", file=sys.stderr)
         return 1
-    proxied = args.behind_tailscale_serve
-    if args.listen is None and args.host in ("serve", "tailscale"):
-        try:
-            found = subprocess.run(["tailscale", "ip", "-4"], capture_output=True, text=True).stdout.split()
-        except OSError:
-            found = []
-        if not found:  # the page is only for your own devices: no tailnet, no page
-            print("Tailscale has no address (or is not installed): sudo tailscale up", file=sys.stderr)
+    host, cert, key = where.host, where.cert, where.key
+    if host is None:  # the Tailscale address: the page is only for your own devices
+        host = tailscale.ipv4_in(tailscale.self_node())
+        if not host:
+            if config is None:
+                instead = "voice-call init --base-url URL --listen ADDRESS:PORT --tls own|proxy"
+            elif config.tls is Tls.OWN:
+                instead = f'"listen": "ADDRESS:PORT" in {args.config}'
+            else:
+                instead = f'"listen": "ADDRESS:PORT" and "tls": "own" or "proxy" in {args.config}'
+            print(f"Tailscale has no address (or is not installed): sudo tailscale up, or {instead}", file=sys.stderr)
             return 1
-        mode, args.host = args.host, found[0]
-        proxied = mode == "serve" and args.cert is None and serve(args.host, args.port)
-    if args.cert is None and not proxied:
-        if not (CALL_TLS / "cert.pem").exists():  # plain http: the phone's browser would refuse the mic
-            print(f"no certificate in {CALL_TLS} and no tailscale serve: ./install.sh call", file=sys.stderr)
-            return 1
-        args.cert, args.key = CALL_TLS / "cert.pem", CALL_TLS / "key.pem"
-    tls = None
-    if args.cert:
-        tls = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
-        tls.load_cert_chain(args.cert, args.key)
-    web.run_app(app, host=args.host, port=args.port, ssl_context=tls, print=None)
+    why_not = tailscale.serve(serve_target(host, where.port)) if where.tls is Tls.TAILSCALE else ""
+    if why_not:
+        log(HANDSFREE_LOG, f"{why_not}: own certificate instead")
+    proxied = where.tls is Tls.PROXY or (where.tls is Tls.TAILSCALE and not why_not)
+    certificate_fix = "host.json's cert and key, or --cert/--key"
+    if cert is None and not proxied:  # plain http: the phone's browser would refuse the mic
+        cert, key = CALL_TLS / "cert.pem", CALL_TLS / "key.pem"
+        certificate_fix = "./install.sh call makes the pair"
+    ssl_context = None
+    if cert:
+        for path in (cert, key):
+            if not path.is_file():
+                print(f"no such certificate file: {path} ({certificate_fix})", file=sys.stderr)
+                return 1
+        ssl_context = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+        ssl_context.load_cert_chain(cert, key)
+    web.run_app(app, host=host, port=where.port, ssl_context=ssl_context, print=None)
     return 0
 
 
