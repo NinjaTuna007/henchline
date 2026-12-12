@@ -31,9 +31,10 @@ jobs:
         run: ~/.local/share/henchline/venv/bin/python3 -m unittest discover -s tests -t .
 
   app:
-    # The Android app's unit tests (call/android/app/src/test), as `./gradlew testDebugUnitTest` runs them. Two
-    # downloads: the Android SDK pieces the build needs (platform 35, build tools), fetched by the Android Gradle
-    # plugin with the licences setup-android accepted, and sherpa-onnx's AAR from GitHub (fetchSherpa, on preBuild)
+    # The Android app's unit tests (call/android/app/src/test), as `./gradlew testDebugUnitTest` runs them. The
+    # runner image carries the Android SDK (ANDROID_HOME set, licences accepted); the Android Gradle plugin fetches
+    # the pieces the build needs (platform 35, build tools), and fetchSherpa (on preBuild) sherpa-onnx's AAR from
+    # GitHub
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -42,7 +43,6 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
-      - uses: android-actions/setup-android@v3
       - uses: gradle/actions/setup-gradle@v4
       - name: the app's unit tests
         working-directory: call/android
