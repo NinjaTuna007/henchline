@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check each piece and say plainly what is missing, with the command that fixes it.
 
-    ./doctor.py [ptt|talkback|handsfree|call|agents ...]
+    ./doctor.py [ptt|talkback|handsfree|call|agents|venv ...]
 
 Runs on the system Python with the standard library only, so it works when
 the venv itself is what is broken. Exit status 1 if anything failed.
@@ -25,8 +25,10 @@ sys.path.insert(0, str(ROOT))  # voice/state.py: standard library only
 from voice.desktop import kde_session  # noqa: E402
 from voice.phonevoice import FILES as PHONE_VOICE_FILES, MODEL_DIR as PHONE_VOICE  # noqa: E402
 from voice.phoneasr import FILES as PHONE_ASR_FILES, MODEL_DIR as PHONE_ASR  # noqa: E402
-from voice.state import CALL_TLS  # noqa: E402
+from voice.state import CALL_PORT, CALL_TLS  # noqa: E402
 from voice.state import EC_CONF as CANCELLER_CONF, EC_SOURCE, KOKORO_MODELS as KOKORO, VENV, WAKE_MODEL  # noqa: E402
+from call import tailscale  # noqa: E402  (standard library only, like voice/state.py)
+from call.host_config import DEFAULT_CONFIG, HostConfig, Tls, serve_target  # noqa: E402
 NEMOTRON = WAKE_MODEL.parent / "nemotron"  # voice/speech/nemotron.py
 WHISTLE = WAKE_MODEL.parent / "whistle/whistle.cact"  # voice/speech/whistle.py
 
@@ -216,9 +218,6 @@ def call() -> list[Check]:
     enabled, active = unit_state("call.service")
     phone_voice = all((PHONE_VOICE / name).is_file() for name in PHONE_VOICE_FILES)
     phone_asr = all((PHONE_ASR / name).is_file() for name in PHONE_ASR_FILES)
-    from call.host_config import DEFAULT_CONFIG, HostConfig, Tls, serve_target  # standard library only, like voice/state.py
-    from call import tailscale
-    from voice.state import CALL_PORT
     host = None
     host_detail = f"{DEFAULT_CONFIG} is not there: the browser page alone, open to every device on the tailnet"
     host_fix = "voice-call init"

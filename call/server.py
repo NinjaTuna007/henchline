@@ -3860,8 +3860,15 @@ class Endpoint(NamedTuple):
 def endpoint(args: argparse.Namespace, config: HostConfig | None) -> Endpoint:
     """The command line first (--behind-proxy, --listen, --host, --port, --cert), then host.json's listen, tls,
     cert and key, then behind `tailscale serve` on the Tailscale address. ValueError when they clash (a
-    certificate for a proxy host, a proxy off loopback); the port rule for tailscale is the caller's
-    (require_call_port on the result)."""
+    certificate for a proxy host, a proxy off loopback, tailscale off the call's port)."""
+    where = _endpoint(args, config)
+    if where.tls is Tls.TAILSCALE:
+        require_call_port(where.port)
+    return where
+
+
+def _endpoint(args: argparse.Namespace, config: HostConfig | None) -> Endpoint:
+    """endpoint() before its port rule: the branches, one return each."""
     cert, key = args.cert, args.key
     if (cert is None) != (key is None):
         raise ValueError("--cert and --key go together")
@@ -4056,8 +4063,6 @@ def main() -> int:
     args.signed_only = args.signed_only or (config is not None and not config.browser_page)
     try:
         where = endpoint(args, config)
-        if where.tls is Tls.TAILSCALE:
-            require_call_port(where.port)
     except ValueError as exc:
         parser.error(str(exc))
     if in_call():  # another server has a call up: starting would repoint the proxy away from it
