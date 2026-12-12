@@ -29,7 +29,7 @@ spec.loader.exec_module(server)
 
 
 def start(*argv, tailscale_ip="100.64.0.7", serve_ok=True):
-    """main() with argv; returns (run_app kwargs or None, the tailscale commands run, exit code, stderr).
+    """main() with argv; returns (run_app kwargs or None, the tailscale commands run, exit code, what it printed).
     tailscale_ip: what `tailscale status` lists as this machine's address ("" for none); serve_ok: whether
     `tailscale serve --bg` is taken."""
     commands = []
@@ -47,12 +47,22 @@ def start(*argv, tailscale_ip="100.64.0.7", serve_ok=True):
             mock.patch.object(server, "pactl", return_value=""), \
             mock.patch.object(server, "in_call", return_value=False), \
             mock.patch.object(server.web, "run_app", side_effect=lambda app, **kw: started.update(kw)), \
-            mock.patch("sys.argv", ["voice-call", *argv]), contextlib.redirect_stderr(err):
+            mock.patch("sys.argv", ["voice-call", *argv]), contextlib.redirect_stderr(err), \
+            contextlib.redirect_stdout(err):  # log(..., echo=True) prints to stdout: the one capture reads both
         try:
             code = server.main()
         except SystemExit as exc:
             code = exc.code
     return (started or None), [c for c in commands if c and c[0] == "tailscale"], code, err.getvalue()
+
+
+def write_own_certificate_pair(case: unittest.TestCase) -> None:
+    """The certificate pair install.sh makes, in the sandbox's CALL_TLS, gone when the test is."""
+    tls = server.CALL_TLS
+    tls.mkdir(parents=True, exist_ok=True)
+    for name in ("cert.pem", "key.pem"):
+        (tls / name).write_text("x")
+        case.addCleanup((tls / name).unlink)
 
 
 class Startup(unittest.TestCase):
@@ -95,16 +105,9 @@ class Startup(unittest.TestCase):
         self.assertEqual((started["host"], started["port"], started["ssl_context"]), ("100.64.0.7", 8790, None))
 
     def test_listen_alone_skips_the_lookup_but_keeps_its_own_certificate(self):
-        tls = server.CALL_TLS
+        write_own_certificate_pair(self)
         with mock.patch.object(server.ssl, "create_default_context") as context:
-            tls.mkdir(parents=True, exist_ok=True)
-            (tls / "cert.pem").write_text("x")
-            (tls / "key.pem").write_text("x")
-            try:
-                started, tailscale, code, _ = start("--listen", "100.64.0.7:8790")
-            finally:
-                (tls / "cert.pem").unlink()
-                (tls / "key.pem").unlink()
+            started, tailscale, code, _ = start("--listen", "100.64.0.7:8790")
         self.assertEqual((code, tailscale), (0, []))
         self.assertIs(started["ssl_context"], context.return_value)
 
@@ -128,6 +131,24 @@ class FromHostJson(unittest.TestCase):
         self.assertEqual((started["host"], started["port"], started["ssl_context"]), ("127.0.0.1", 8790, None))
         self.assertTrue(server.SIGNED_ONLY)
         self.assertEqual(server.SIGNED_ORIGIN, f"https://{hostkit.AUTHORITY}")
+
+    def test_without_host_json_the_open_page_is_said(self):
+        _, _, code, err = start("--behind-proxy")
+        self.assertEqual(code, 0)
+        self.assertIn("open to every device", err)
+        _, _, code, err = start(*self.host(tls="proxy"))
+        self.assertEqual(code, 0)
+        self.assertNotIn("open to every device", err)
+
+    def test_a_refused_serve_under_signed_only_says_nobody_gets_in(self):
+        write_own_certificate_pair(self)  # the server runs on its own certificate then
+        with mock.patch.object(server.ssl, "create_default_context"):
+            _, _, code, err = start(*self.host(), serve_ok=False)
+            self.assertEqual(code, 0)
+            self.assertIn("nobody gets in", err)
+            _, _, code, err = start(*self.host(browser_page=True), serve_ok=False)
+            self.assertEqual(code, 0)
+            self.assertNotIn("nobody gets in", err)
 
     def test_a_proxy_host_listens_where_told(self):
         started, _, code, _ = start(*self.host(tls="proxy", listen="[::1]:8795"))
@@ -164,11 +185,7 @@ class FromHostJson(unittest.TestCase):
     def test_the_command_line_wins_over_host_json(self):
         started, tailscale, code, _ = start(*self.host(tls="proxy"), "--behind-proxy", "--listen", "127.0.0.1:9000")
         self.assertEqual((code, started["port"]), (0, 9000))
-        tls = server.CALL_TLS
-        tls.mkdir(parents=True, exist_ok=True)
-        for name in ("cert.pem", "key.pem"):
-            (tls / name).write_text("x")
-            self.addCleanup((tls / name).unlink)
+        write_own_certificate_pair(self)
         with mock.patch.object(server.ssl, "create_default_context"):
             started, tailscale, code, _ = start(*self.host(tls="proxy"), "--listen", "100.64.0.7:8790")
         self.assertEqual((code, tailscale, started["host"]), (0, [], "100.64.0.7"))

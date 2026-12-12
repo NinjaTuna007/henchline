@@ -248,11 +248,14 @@ def call() -> list[Check]:
             serve_detail = "tailscale serve won't answer, so self-signed instead"
         else:
             serve_detail = f"tailscale serve has {root or 'nothing'}, so self-signed instead"
+        nobody_gets_in = bool(ip) and not served and lets_in and not host.browser_page  # no ip: no server at all
+        if nobody_gets_in:
+            serve_detail += ": the app refuses it and the page is signed-only, nobody gets in"
         checks += [
             check("call", "Tailscale up (the phone reaches the page through it)", bool(ip), ip,
                   "sudo tailscale up, or host.json's tls: own or proxy"),
             check("call", "a proper address (tailscale serve, a real certificate)", served, serve_detail,
-                  "sudo tailscale set --operator=$USER; systemctl --user restart call", warn_only=True),
+                  "sudo tailscale set --operator=$USER; systemctl --user restart call", warn_only=not nobody_gets_in),
         ]
         if host and name:  # the phones were told base_url: the serve name, or they reach nothing
             same = host.base_url == f"https://{name}/"

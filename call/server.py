@@ -15,11 +15,13 @@ and "tls" say where the socket is and how https is done: "tailscale" (the
 default: behind `tailscale serve` at https://<this machine's Tailscale name>/
 with a real certificate, once Tailscale lets this user configure it, `sudo
 tailscale set --operator=$USER`; until then its own certificate on the Tailscale
-address, which the phone's browser accepts once), "own" (its own certificate,
-install.sh call makes one, or "cert" and "key"), or "proxy" (plain http on
-loopback: whoever serves base_url does https, and owns that route). Without
-host.json it is the browser call page alone, on the Tailscale address: your own
-devices (and programs on this machine) reach it and nothing else.
+address, which lets nobody in unless host.json says browser_page: the app
+refuses that certificate and the page takes only signed requests), "own" (its
+own certificate: install.sh call makes one, or "cert" and "key"), or "proxy"
+(plain http on loopback: whoever serves base_url does https, and owns that
+route). Without host.json it is the browser call page alone, on the Tailscale
+address, which your own devices (and programs on this machine) reach and
+nothing else does.
 `backup` copies the host database (the multi-host identity's device keys and
 request ledger) to FILE, consistently, without stopping anything.
 
@@ -4025,8 +4027,9 @@ def main() -> int:
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG,
                         help="host.json: this computer's identity, address and network settings (voice-call init)")
     parser.add_argument("--port", type=int, help=f"default {CALL_PORT}, or host.json's listen")
-    parser.add_argument("--cert", type=Path, help="serve https with this certificate (and --key): a self-signed one\n"
-                        "works when `tailscale serve` is not available; the phone accepts it once")
+    parser.add_argument("--cert", type=Path, help="serve https with this certificate (and --key): a self-signed one "
+                        "works when `tailscale serve` is not available, for a browser, which accepts it once (without "
+                        "host.json, or when it says browser_page); the app never does")
     parser.add_argument("--key", type=Path)
     parser.add_argument("--host",
                         help="serve: behind `tailscale serve`, at https://<this machine's Tailscale name>/ with a real "
@@ -4143,8 +4146,6 @@ def main() -> int:
             print(f"Tailscale has no address (or is not installed): sudo tailscale up, or {instead}", file=sys.stderr)
             return 1
     why_not = tailscale.serve(serve_target(host, where.port)) if where.tls is Tls.TAILSCALE else ""
-    if why_not:
-        log(HANDSFREE_LOG, f"{why_not}: own certificate instead")
     proxied = where.tls is Tls.PROXY or (where.tls is Tls.TAILSCALE and not why_not)
     certificate_fix = "host.json's cert and key, or --cert/--key"
     if cert is None and not proxied:  # plain http: the phone's browser would refuse the mic
@@ -4158,6 +4159,16 @@ def main() -> int:
                 return 1
         ssl_context = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
         ssl_context.load_cert_chain(cert, key)
+    # How this server serves, said once it is about to (every refusal to start came before), in the journal too
+    if config is None:  # the browser call page alone, let in by its Origin: every device that reaches it can type
+        log(HANDSFREE_LOG, f"no {args.config}: the call page is open to every device that reaches this address; "
+                           "voice-call init, then pair your phone, closes that", echo=True)
+    if why_not and args.signed_only:
+        log(HANDSFREE_LOG, f"{why_not}: own certificate instead, which the app refuses, and the page is signed-only: "
+                           "nobody gets in until tailscale serve works "
+                           "(sudo tailscale set --operator=$USER; systemctl --user restart call)", echo=True)
+    elif why_not:
+        log(HANDSFREE_LOG, f"{why_not}: own certificate instead")
     web.run_app(app, host=host, port=where.port, ssl_context=ssl_context, print=None)
     return 0
 
