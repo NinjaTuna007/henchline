@@ -53,7 +53,7 @@ object HostRefresh {
 
     fun soon(context: Context) {
         val app = context.applicationContext
-        if (!app.getSharedPreferences("call", Context.MODE_PRIVATE).getBoolean(MultiHost.PREF, false)) return
+        if (!MultiHost.switchedOn(app)) return
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || !running.compareAndSet(false, true)) return
         Thread {
             try { pass(app) } catch (e: Exception) {

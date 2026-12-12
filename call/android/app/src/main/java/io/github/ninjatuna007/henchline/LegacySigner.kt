@@ -13,7 +13,7 @@ import org.json.JSONObject
 /**
  * The app's requests to a computer's own routes (texts, agents, the call, shares...), signed for a paired
  * computer that offers "legacy_routes": it then knows this phone by its key, removing the phone cuts it off there,
- * and the computer may refuse anything unsigned (voice-call --signed-only). Every request still carries its Origin,
+ * and a computer with host.json refuses anything unsigned unless it says browser_page. Every request still carries its Origin,
  * so a computer that doesn't check signatures sees it exactly as before.
  *
  * Installed on each OkHttp client that talks to a computer, as a network interceptor: each hop is signed for its own

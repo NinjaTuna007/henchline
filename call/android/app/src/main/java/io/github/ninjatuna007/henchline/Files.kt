@@ -64,7 +64,7 @@ object Files {
             val saved = kept ?: try {
                 download(context, address, name, type).also { remember(context, address, it) }
             } catch (e: Exception) {
-                main.post { note("Couldn't download $name: ${e.message ?: "no connection"} (is Tailscale on?)") }
+                main.post { note("Couldn't download $name: ${e.message ?: "no connection"}") }
                 return@Thread
             }
             Media.record(context, saved, address, name, session)  // which chat it came from

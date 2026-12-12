@@ -4,19 +4,24 @@ import android.os.Build
 import androidx.annotation.RequiresApi
 import org.json.JSONObject
 
-/** Henchline on more than one computer: off unless switched on, and only on Android 13+ (API 33), whose platform
- *  verifies the hosts' Ed25519 signatures, and only when that verification passes a self-test on this phone.
- *  Older phones, or one whose platform fails the test, keep the single-laptop app with all of this hidden. */
+/** Paired computers: the phone signs its requests with a key each computer knows (pairing), which is the only way
+ *  into a computer whose host.json exists (voice-call runs signed-only then). On unless switched off, on Android 13+
+ *  (API 33), whose platform verifies the hosts' Ed25519 signatures, and only when that verification passes a
+ *  self-test on this phone. Older phones, or one whose platform fails the test, keep the single-laptop app with all of
+ *  this hidden: such a phone needs "browser_page": true in the computer's host.json. */
 object MultiHost {
     const val PREF = "multihost"
     const val MIN_SDK = 33
 
     fun available(): Boolean = Build.VERSION.SDK_INT >= MIN_SDK && selfTest
 
+    /** The switch as set, on by default: one preference read, nothing else. */
+    fun switchedOn(context: android.content.Context): Boolean =
+        context.getSharedPreferences("call", android.content.Context.MODE_PRIVATE).getBoolean(PREF, true)
+
     /** The switch first: with it off this is one preference read, and the Ed25519 self-test never runs (it is on
      *  every request's path, through LegacySigner). */
-    fun enabled(context: android.content.Context): Boolean =
-        context.getSharedPreferences("call", android.content.Context.MODE_PRIVATE).getBoolean(PREF, false) && available()
+    fun enabled(context: android.content.Context): Boolean = switchedOn(context) && available()
 
     /** Once per process: this phone's Ed25519 and org.json agree with the laptop's vectors. */
     val selfTest: Boolean by lazy {

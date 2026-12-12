@@ -22,7 +22,7 @@ import java.util.concurrent.TimeUnit
 
 /**
  * What was shared to Henchline, taken to the laptop's call server (any size: a long video takes a while, with
- * its progress in a notification), and then the agent told where it is. Over Tailscale, as the calls are.
+ * its progress in a notification), and then the agent told where it is. Over the network, as the calls are.
  */
 class UploadService : Service() {
 
@@ -56,7 +56,7 @@ class UploadService : Service() {
                 share(uris, names, intent.getStringExtra(TEXT) ?: "", intent.getStringExtra(NOTE) ?: "",
                     intent.getStringExtra(SESSION) ?: "", intent.getBooleanExtra(SNAP, false))
             } catch (e: Exception) {
-                "Not shared: ${e.message ?: "${HostPush.computerName(this)} couldn't be reached"} (is Tailscale on?)"
+                "Not shared: ${e.message ?: "${HostPush.computerName(this)} couldn't be reached"}"
             }
             CallService.Bus.listener?.invoke(JSONObject().put("note", result).toString())  // on the call screen too
             manager.notify(DONE + startId, Notification.Builder(this, CHANNEL).setSmallIcon(R.drawable.ic_notify)

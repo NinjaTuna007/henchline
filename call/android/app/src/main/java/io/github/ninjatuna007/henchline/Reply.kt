@@ -9,7 +9,7 @@ import java.util.concurrent.TimeUnit
 
 /**
  * How a ring went, told to the laptop: rang, declined, missed, unreachable. Each ring carries its own
- * one-time ntfy address for this (`handsfree ring` listens there), so it works off Tailscale as well,
+ * one-time ntfy address for this (`handsfree ring` listens there), so it works with the laptop out of reach as well,
  * and an agent can tell an ignored call from one that never reached the phone.
  */
 object Reply {

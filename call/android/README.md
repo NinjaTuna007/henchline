@@ -10,7 +10,7 @@ echo "sdk.dir=$HOME/Android/Sdk" > local.properties   # where your SDK is
 
 ## Settings and sound
 
-Hold your avatar for Settings: the laptop's address (`https://<laptop's Tailscale name>/`), how calls start (Clear sound or Call sound), Stay or check and Cut in for new calls, and the agents' voices. On a call, tapping the green call bar opens the call menu, which changes this call only:
+Hold your avatar for Settings: the laptop's address (host.json's `base_url`: `https://<laptop's Tailscale name>/` with `tailscale serve`), how calls start (Clear sound or Call sound), Stay or check and Cut in for new calls, and the agents' voices. On a call, tapping the green call bar opens the call menu, which changes this call only:
 
 - **Sound:** Speaker or Earpiece (and Earbuds when some are connected); Clear sound (media sound, with the phone's own echo canceller where it has one; the default) or Call sound (the phone-call path, muffled but with the phone's call processing).
 - **The line:** Open line or Hold to talk; Stay on (no "are you still there?", no hang-up on a quiet line; with Hold to talk, a walkie-talkie) or Check on me; Cut in (what you say interrupts the agent's work) or Let it wait (it reaches the agent when it finishes; untouched, Cursor cuts in and the others wait).
@@ -48,7 +48,7 @@ On a call, a Claude Code hook (`call/hooks/mirror.sh`, added to `~/.claude/setti
 
 ## Certificates
 
-The app trusts only real certificates, so it needs the `tailscale serve` address, not the self-signed fallback (`--host tailscale`).
+The app trusts only real certificates, so it needs an address with one: the `tailscale serve` address, or a proxy of yours with a real certificate (host.json's `tls: proxy`), not the self-signed one (`tls: own`, or `--host tailscale`).
 
 ## Icons and drawings
 

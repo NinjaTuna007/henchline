@@ -58,7 +58,7 @@ class ModelDownload(private val context: Context, private val spec: Spec,
                 if (!it.isSuccessful) return Outcome.Failed(spec.notPrepared)
                 JSONObject(it.body!!.string())
             }
-        } catch (e: Exception) { return Outcome.Failed("Couldn't reach ${HostPush.computerName(context)} (is Tailscale on?)") }
+        } catch (e: Exception) { return Outcome.Failed("Couldn't reach ${HostPush.computerName(context)}") }
         spec.offered(manifest)?.let { return Outcome.Failed(it) }
         val files = entries(manifest, spec.safeName) ?: return Outcome.Failed("${HostPush.capitalName(context)} named an odd file: stopped.")
         val folder = spec.dir.apply { mkdirs() }

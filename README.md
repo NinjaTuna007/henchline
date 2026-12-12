@@ -27,7 +27,7 @@ Talk to them at your desk without touching the keyboard, call them from your pho
 
 **Away from it: the Henchline app**
 
-- 📞 **Call your crew** over your own Tailscale network. Your computer stays quiet; your phone is its mic and speaker. Open line, hold-to-talk, or typed; your words show in the chat exactly as they were heard.
+- 📞 **Call your crew** over your own network: Tailscale, any VPN, or a proxy of yours. Your computer stays quiet; your phone is its mic and speaker. Open line, hold-to-talk, or typed; your words show in the chat exactly as they were heard.
 - 🔔 **They ring you.** `handsfree ring "the build finished, want me to deploy?"` rings your phone: full screen when it's locked, a ringing banner while you use it, with the henchman's own tone and phrase (hear [Claude](call/android/app/src/main/res/raw/banner_claude.wav), [Cursor](call/android/app/src/main/res/raw/banner_cursor.wav) and [Codex](call/android/app/src/main/res/raw/banner_codex.wav): the sound files open on GitHub with a play button). Answer, and you're talking to the one who rang. The agent learns whether you answered, declined, missed it, or were out of reach. Your own agents get through Do Not Disturb; nobody else does.
 - 💬 **They text you.** `handsfree text "tests are green"`: a message with a reply box. Your reply is typed into that agent's terminal, and only that one's. Start a text from any agent's chat in the app, too.
 - 🎤 **Voice messages.** No call needed: hold the mic in a chat and speak, slide up to lock it, slide left to drop it. Whisper on your computer writes it down, the agent gets the words, and your bubble shows what was heard.
@@ -50,7 +50,7 @@ One snippet (`agents/AGENTS-snippet.md`) teaches every agent (Claude Code, Curso
 ## Yours, and only yours
 
 - **Local.** Whisper and NVIDIA's Nemotron hear you and Kokoro speaks (or Jenny, on the phone), on your own devices. No cloud speech, no relay, no account.
-- **Your network.** The phone reaches your computer over your own Tailscale; only your devices can.
+- **Your network.** The phone reaches your computer over your own network (Tailscale out of the box, or any VPN or https proxy you run), and only a phone you paired gets in.
 - **Any agent.** Not tied to one vendor: if it runs in a terminal or in Cursor, it's on the crew.
 - **Your voice stays yours.** Record the henchman phrases in your own voice; they stay on your phone, never in the repository.
 - **Careful by default.** Rings and replies use one-time secret addresses; secrets in what you type are masked before they reach the phone; a text goes to exactly the agent you texted.
@@ -65,7 +65,7 @@ its modules in `core/`, its tools in `tools/`, and what gets installed into the 
 | [`ptt/`](ptt/) | **Push-to-talk:** hold a key, speak, the words are typed into the focused window. `ptt.py`; `core/` the hotkey, the paste and the tray icon; `system/` the unit and an example config. | nothing else |
 | [`talkback/`](talkback/) | **Talkback:** the agents speak their replies through a local voice, one at a time. `scripts/` the `talkback` command and its worker; `SKILL.md` what agents read. | `ptt/` only to go quiet while you talk |
 | [`handsfree/`](handsfree/) | **Hands-free:** talk with the agents without a key. `handsfree.py`; `core/` listening, turns, routing, the wake words, talking over; `tools/` recording, training and benchmarks; `system/` the units and the echo canceller. | `talkback/` |
-| [`call/`](call/) | **Phone call and Henchline:** the call server and page; `hooks/` the Claude Code terminal mirror; `system/` the unit; [`android/`](call/android/) the app. | `handsfree/`, Tailscale |
+| [`call/`](call/) | **Phone call and Henchline:** the call server and page; `hooks/` the Claude Code terminal mirror; `system/` the unit; [`android/`](call/android/) the app. | `handsfree/`; Tailscale, or an https address of yours |
 | [`welcome/`](welcome/) | **Welcome home:** says hello when your phone comes home, on whichever computer is home and awake, and can hand you over to a Home chat that briefs you. `welcome_home.py`; `system/` the unit. | Tailscale; `talkback/` to speak live, `handsfree/` to hand over |
 | [`agents/`](agents/) | What the agents are told: one snippet for Claude Code, Cursor, Codex and anything reading `AGENTS.md`. | `talkback/` |
 | [`cursor-bridge/`](cursor-bridge/) | A small Cursor extension: each Cursor IDE chat becomes its own chat on the phone, and replies, voice messages and model switches reach that very chat; an agent run in a Cursor terminal gets its words through it too. `./install.sh agents` installs it, with a reload helper. | Cursor |
@@ -138,7 +138,7 @@ Talk to your agents without touching a key. Answer right after they speak; say *
 
 <img src="docs/peek_cursor.svg" align="right" width="190" alt="">
 
-The same conversation from your phone, over your own Tailscale network: `./install.sh call` runs a small server only your devices can reach. Your phone becomes the mic and speaker; the computer stays quiet. Open line, hold-to-talk or typed, a chat per agent, and switching by voice as at your desk. More: [call/README.md](call/README.md).
+The same conversation from your phone, over your own network: `./install.sh call` runs a small server (on your Tailscale address out of the box, or behind an https proxy of yours) and only a phone you paired gets in. Your phone becomes the mic and speaker; the computer stays quiet. Open line, hold-to-talk or typed, a chat per agent, and switching by voice as at your desk. More: [call/README.md](call/README.md).
 
 <br clear="right">
 

@@ -835,7 +835,7 @@ class CallService : Service() {
         val me = ++link
         val base = Uri.parse(server)
         if (base.scheme != "https") {  // Android refuses plain http, and the call page needs https for the mic
-            fail("The address must start with https:// (the computer's `tailscale serve` name). Long-press Call.")
+            fail("The address must start with https:// (the computer's address, as `voice-call init` wrote it). Long-press Call.")
             return
         }
         val origin = "${base.scheme}://${base.authority}"  // the server lets only its own page's origin in
@@ -986,8 +986,8 @@ class CallService : Service() {
                 if (me != link) return
                 lastDrop = "${t.javaClass.simpleName}: ${t.message ?: "no message"}"
                 if (up && running && !ended) { reconnect(); return }  // mid-call: try again
-                // A self-signed certificate (call/server.py --host tailscale) fails here: the app trusts only
-                // real ones, so it needs the `tailscale serve` address
+                // A self-signed certificate (host.json's tls own) fails here: the app trusts only real ones, so it
+                // needs an address with one (`tailscale serve`, or a proxy that has a certificate)
                 fail("Couldn't reach the call: ${t.message}")
             }
         })

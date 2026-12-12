@@ -18,7 +18,7 @@ import org.json.JSONObject
 /**
  * Agents texting you (`handsfree text` on the laptop) while no call is up: a messaging notification per agent
  * session, with a reply box right in it (the user's wish, 2026-11-15: "it's a messaging system now, not
- * calling"). A reply goes to that agent over Tailscale, tagged [phone · text]. Both
+ * calling"). A reply goes to that agent over the network, tagged [phone · text]. Both
  * sides are kept in that agent's chat in the app.
  */
 object Messages {
@@ -101,7 +101,7 @@ object Messages {
         manager.notify(id, built.build())
     }
 
-    /** Words to an agent session over Tailscale, within 8 s: "" when an agent took them, else why not. */
+    /** Words to an agent session over the network, within 8 s: "" when an agent took them, else why not. */
     /** (a note why it wasn't sent, or ""; whether it waits in the agent's queue: one tick until it takes it in).
      *  urgent: the held send button: the agent's work is interrupted so it gets the words now. */
     /** How a text went: why not (""), whether it waits in the agent's queue, whether the laptop couldn't be reached
@@ -126,16 +126,16 @@ object Messages {
             sentFrom(body, answer.code, HostPush.computerName(context))
         }
     } catch (e: Exception) {
-        Sent("Not sent: ${e.message ?: "${HostPush.computerName(context)} couldn't be reached"} (is Tailscale on?)", false, offline = true)
+        Sent("Not sent: ${e.message ?: "${HostPush.computerName(context)} couldn't be reached"}", false, offline = true)
     }
 
     private val QUICK = okhttp3.OkHttpClient.Builder().callTimeout(8, java.util.concurrent.TimeUnit.SECONDS).addNetworkInterceptor(LegacySigner).build()
     private val PATIENT = okhttp3.OkHttpClient.Builder().callTimeout(30, java.util.concurrent.TimeUnit.SECONDS).addNetworkInterceptor(LegacySigner).build()
 
     /** How far an agent's texts got, told to the laptop (`handsfree text-status`): "delivered" when on the phone,
-     *  "read" when you opened that chat or replied. Best effort: off Tailscale it is just not told. */
+     *  "read" when you opened that chat or replied. Best effort: off the network it is just not told. */
     fun receipt(context: Context, ids: List<String>, status: String) {
-        // Kept until the laptop has them: one that doesn't arrive (Tailscale off, the laptop restarting) goes again
+        // Kept until the laptop has them: one that doesn't arrive (the laptop out of reach or restarting) goes again
         // with the next, so `handsfree text --until-read` never rings for a text you've read
         val prefs = context.getSharedPreferences("call", Context.MODE_PRIVATE)
         val key = "pending_$status"

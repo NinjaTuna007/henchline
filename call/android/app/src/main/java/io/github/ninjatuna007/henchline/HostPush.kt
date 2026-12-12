@@ -216,7 +216,7 @@ object HostPush {
     /** Off the main thread (the hosts file, the self-test): the push address to every paired computer that takes it
      *  (signed). Never throws. */
     fun share(context: Context) {
-        if (!context.getSharedPreferences("call", Context.MODE_PRIVATE).getBoolean(MultiHost.PREF, false)) return
+        if (!MultiHost.switchedOn(context)) return
         Thread {
             try {
                 if (!MultiHost.enabled(context)) return@Thread

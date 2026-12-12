@@ -698,11 +698,11 @@ class MainActivity : Activity() {
             .show()
     }
 
-    /** The call page's address: https://<laptop's Tailscale name>/ (the laptop's `tailscale serve`). */
+    /** The call page's address: host.json's base_url (https://<laptop's Tailscale name>/ with `tailscale serve`). */
     private fun askServer(then: () -> Unit) {
         val box = EditText(this).apply {
             setText(prefs().getString("server", "https://"))
-            hint = "https://computer.your-tailnet.ts.net/"
+            hint = "https://your-computer.example/"
         }
         AlertDialog.Builder(this)
             .setTitle("${HostPush.capitalName(this)}'s address")
@@ -3585,7 +3585,7 @@ class MainActivity : Activity() {
         explain(soundRow, "Calls start with it. The call menu changes it for one call.")
         explain(thoughts, "The agents' thought bubbles in the chat.")
         explain(dance, "Avatars move while an agent works. Off: a calmer screen.")
-        explain(server, "${HostPush.capitalName(this)}'s address on Tailscale: where Henchline reaches your agents.")
+        explain(server, "${HostPush.capitalName(this)}'s address: where Henchline reaches your agents.")
         section(soundRow, "CALLS")
         section(thoughts, "CHATS")
         section(server, HostPush.computerName(this).uppercase())
@@ -3637,7 +3637,7 @@ class MainActivity : Activity() {
             text = "How the next call starts. The call menu changes the call you're on."
             textSize = 13f; setTextColor(getColor(R.color.muted)); setPadding(dp(20), 0, dp(20), dp(10))
         })
-        // More than one computer: a preview, on Android 13+ whose Ed25519 passed the self-test; hidden otherwise
+        // Paired computers, on Android 13+ whose Ed25519 passed the self-test; hidden otherwise
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && MultiHost.available()) {
             val multiValue = TextView(this)
             val computers = line("Computers", TextView(this).apply { text = "Pair, remove" }) { HostsSheet(this).show() }
@@ -3646,13 +3646,13 @@ class MainActivity : Activity() {
                 multiValue.text = if (on) "On" else "Off"
                 computers.visibility = if (on) View.VISIBLE else View.GONE
             }
-            list.addView(UsageDraw(this).label("COMPUTERS (PREVIEW)").apply { setPadding(dp(20), dp(24), dp(20), dp(6)) })
-            list.addView(line("More than one computer", multiValue) {
+            list.addView(UsageDraw(this).label("COMPUTERS").apply { setPadding(dp(20), dp(24), dp(20), dp(6)) })
+            list.addView(line("Paired computers", multiValue) {
                 prefs().edit().putBoolean(MultiHost.PREF, !MultiHost.enabled(this)).apply(); showMulti()
             })
             list.addView(computers)
             list.addView(TextView(this).apply {
-                text = "Pair this phone with other computers running Henchline. ${HostPush.capitalName(this@MainActivity)}'s chats are unchanged."
+                text = "Pair this phone with each computer running Henchline (voice-call pair shows the code): a computer with host.json lets only paired phones in. Off: the app talks to the address above unsigned, for a computer whose host.json says browser_page."
                 textSize = 13f; setTextColor(getColor(R.color.muted)); setPadding(dp(20), 0, dp(20), dp(10))
             })
             showMulti()
@@ -3945,11 +3945,11 @@ class MainActivity : Activity() {
             main.post {
                 refresh.isRefreshing = false
                 if (found == null) {
-                    android.widget.Toast.makeText(this, "Couldn't reach ${HostPush.computerName(this)} (is Tailscale on?)", android.widget.Toast.LENGTH_SHORT).show()
+                    android.widget.Toast.makeText(this, "Couldn't reach ${HostPush.computerName(this)}", android.widget.Toast.LENGTH_SHORT).show()
                     return@post
                 }
                 if (!found.has("agents")) {
-                    android.widget.Toast.makeText(this, "Couldn't reach ${HostPush.computerName(this)} (is Tailscale on?)", android.widget.Toast.LENGTH_SHORT).show()
+                    android.widget.Toast.makeText(this, "Couldn't reach ${HostPush.computerName(this)}", android.widget.Toast.LENGTH_SHORT).show()
                     return@post
                 }
                 takeCrew(found)
@@ -3986,7 +3986,7 @@ class MainActivity : Activity() {
                 }
             } catch (e: Exception) {
                 android.util.Log.w("Henchline", "$path on $who: ${e.javaClass.simpleName}: ${e.message}")
-                JSONObject().put("note", "Couldn't reach $who (is Tailscale on?)")
+                JSONObject().put("note", "Couldn't reach $who")
             }
             main.post { then(answer) }
         }.start()
@@ -4461,7 +4461,7 @@ class MainActivity : Activity() {
                         .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 if (words.isNotEmpty()) send.putExtra(Intent.EXTRA_TEXT, words)
                 if (uris.isEmpty() && words.isEmpty()) return@post
-                if (missed > 0) android.widget.Toast.makeText(this, "$missed file${if (missed == 1) "" else "s"} couldn't be fetched (is Tailscale on?)",
+                if (missed > 0) android.widget.Toast.makeText(this, "$missed file${if (missed == 1) "" else "s"} couldn't be fetched",
                     android.widget.Toast.LENGTH_LONG).show()
                 startActivity(Intent.createChooser(send, "Share"))
                 stopSelecting()

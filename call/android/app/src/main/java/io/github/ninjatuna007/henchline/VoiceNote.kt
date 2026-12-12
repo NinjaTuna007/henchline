@@ -94,7 +94,7 @@ class VoiceNote {
             }
             result ?: ("${HostPush.computerName(context)} hasn't transcribed it yet" to "")
         } catch (e: Exception) {
-            "Not sent: ${e.message ?: "${HostPush.computerName(context)} couldn't be reached"} (is Tailscale on?)" to ""
+            "Not sent: ${e.message ?: "${HostPush.computerName(context)} couldn't be reached"}" to ""
         }
     }
 }
