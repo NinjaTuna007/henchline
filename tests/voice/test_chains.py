@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest import mock
 
 from tests import sandbox  # first: a throwaway HOME
+from voice.desktop.tmux import InBox
 from voice import chains
 from voice.agents import Process
 from voice.delivery import Delivery, Refusal
@@ -321,7 +322,7 @@ class Chains(unittest.TestCase):
         server.spawned.side_effect = spawned
         boss = Speaker("boss", "claude", "job", Tab("tmux", "%3"))
         with mock.patch("voice.desktop.tmux.composer_ready", return_value=True), \
-                mock.patch("voice.desktop.tmux.submit_pending", return_value=True), \
+                mock.patch("voice.desktop.tmux.press_enter_while_in_box", return_value=InBox.LEFT), \
                 mock.patch("voice.desktop.tmux.start", return_value=Tab("tmux", "%7")) as start, \
                 mock.patch("voice.desktop.tmux.resume") as resume, \
                 mock.patch("voice.desktop.tmux.pane_pid", return_value=42), \
@@ -665,7 +666,7 @@ class Chains(unittest.TestCase):
         boss = Speaker("boss", "claude", "job", Tab("tmux", "%3"))
         terms = mock.Mock()
         with mock.patch("voice.desktop.tmux.composer_ready", return_value=True), \
-                mock.patch("voice.desktop.tmux.submit_pending", return_value=True), \
+                mock.patch("voice.desktop.tmux.press_enter_while_in_box", return_value=InBox.LEFT), \
                 mock.patch("voice.desktop.tmux.start", return_value=Tab("tmux", "%7")), \
                 mock.patch("voice.desktop.tmux.end", return_value=True) as ended, \
                 mock.patch("voice.desktop.tmux.accept_trust", return_value=True) as accept, \
@@ -785,97 +786,11 @@ class SafetyHoles(unittest.TestCase):
 
 
 class AskSubmitted(unittest.TestCase):
-    """A deploy's multi-line ask sat in Claude's prompt box unsent (2026-11-21): Enter is pressed until it leaves."""
+    """A deploy's ask is typed into a box that is drawn, and seen out of it (tests/voice/test_in_box.py)."""
     RULE = "─" * 40
-    STUCK = ["● earlier", RULE, '❯ [henchline · deploy] You were started by another agent.', "", "  Read the brief.",
-             RULE, "  ⏵⏵ auto mode on"]
     SENT = ['❯ [henchline · deploy] You were started by another agent.', "✻ Thinking…", RULE, "❯ ", RULE,
             "  ⏵⏵ auto mode on"]
-
-    def submit(self, *screens: list[str], tries: int = 3) -> tuple[bool, list[tuple]]:
-        """submit_pending on a pane whose screen reads as each of `screens` in turn (the last one from then on).
-        Whether it submitted (Enter is pressed up to `tries` times, the screen read before each press and once
-        after), and the tmux calls it made. Only this thread's calls: an earlier typing test's "steer" thread
-        (tmux.steer_after, a daemon pressing Enter for a few seconds) may still be running, and the patches reach it
-        too (3 presses seen 2026-11-22; its list-panes call seen on a CI runner 2026-12-13)."""
-        from voice.desktop import tmux
-        here = threading.current_thread()
-        shown = iter("\n".join(screen) for screen in screens)
-        last = "\n".join(screens[-1])
-        pressed: list[tuple] = []
-
-        def on_this_thread() -> bool:
-            return threading.current_thread() is here
-
-        with mock.patch.object(tmux, "out", side_effect=lambda *a: next(shown, last) if on_this_thread() else ""), \
-                mock.patch.object(tmux, "tmux", side_effect=lambda *a: pressed.append(a) if on_this_thread() else None):
-            return tmux.submit_pending(Tab("tmux", "%7"), "[henchline · deploy]", tries=tries, pause=0), pressed
-
-    def test_enter_is_pressed_again_while_the_ask_is_still_in_the_box(self):
-        submitted, pressed = self.submit(self.STUCK, self.STUCK, self.SENT)
-        self.assertTrue(submitted)
-        self.assertEqual(pressed, [("send-keys", "-t", "%7", "Enter")] * 2)
-
-    def test_the_cursor_cli_box_is_read_too(self):
-        top, bottom = " " + "▄" * 40, " " + "▀" * 40
-        stuck = ["  Earlier.", top, "  → [henchline · deploy] You were started by another agent.", bottom,
-                 "  Auto · 3%                    Run Everything", "  ~/website"]
-        sent = ["  [henchline · deploy] You were started by another agent.", top, "  → Add a follow-up", bottom,
-                "  Auto · 3%                    Run Everything", "  ~/website"]
-        submitted, pressed = self.submit(stuck, sent)
-        self.assertTrue(submitted)
-        self.assertEqual(pressed, [("send-keys", "-t", "%7", "Enter")])
-
-    def test_the_grok_build_box_is_read_too(self):
-        top = "  ╭" + "─" * 40 + "╮"
-        bottom = "  ╰" + "─" * 8 + " Grok 4.7 (high) · always-approve " + "─" * 6 + "╯"
-        stuck = ["  Earlier.", top, "  │ ❯ [henchline · deploy] You were started by another agent.", bottom, "",
-                 "  Shift+Tab:mode"]
-        sent = ["  [henchline · deploy] You were started by another agent.", top, "  │ ❯ Build anything", bottom]
-        submitted, pressed = self.submit(stuck, sent)
-        self.assertTrue(submitted)
-        self.assertEqual(pressed, [("send-keys", "-t", "%7", "Enter")])
-
-    def test_a_box_that_never_empties_is_a_failure(self):
-        submitted, pressed = self.submit(self.STUCK, tries=2)
-        self.assertFalse(submitted)
-        self.assertEqual(pressed, [("send-keys", "-t", "%7", "Enter")] * 2)
-
-    def test_the_echo_above_the_box_is_not_the_box(self):
-        submitted, pressed = self.submit(self.SENT)
-        self.assertTrue(submitted)
-        self.assertEqual(pressed, [])
-
-    def test_a_paste_placeholder_is_still_pending(self):
-        pasted = ["● earlier", self.RULE, "❯ [Pasted text #1 +3 lines]", self.RULE, "  ⏵⏵ auto mode on"]
-        submitted, pressed = self.submit(pasted, self.SENT)
-        self.assertTrue(submitted)
-        self.assertEqual(pressed, [("send-keys", "-t", "%7", "Enter")])
-
-    def test_a_dialog_on_screen_gets_no_enter(self):
-        dialog = [*self.STUCK[:-1], "Do you want to proceed?", "❯ 1. Yes", "  2. No", self.RULE]
-        submitted, pressed = self.submit(dialog)
-        # Unknown, not failed: the pane is left for the user instead of being ended
-        self.assertTrue(submitted)
-        self.assertEqual(pressed, [])
-
-    def test_an_ask_that_says_do_you_want_is_still_submitted(self):
-        stuck = ["● earlier", self.RULE, "❯ [henchline · deploy] You were started by another agent.", "",
-                 "  Do you want to check the logs? Report what you find.", self.RULE, "  ⏵⏵ auto mode on"]
-        sent = ["❯ [henchline · deploy] You were started by another agent.",
-                "  Do you want to check the logs? Report what you find.", "✻ Thinking…", self.RULE, "❯ ",
-                self.RULE, "  ⏵⏵ auto mode on"]
-        submitted, pressed = self.submit(stuck, sent)
-        self.assertTrue(submitted)
-        self.assertEqual(pressed, [("send-keys", "-t", "%7", "Enter")])
-
-    def test_a_box_far_from_the_bottom_is_not_the_box(self):
-        far = [*self.STUCK, "one", "two", "three", "four"]
-        submitted, pressed = self.submit(far)
-        self.assertTrue(submitted)
-        self.assertEqual(pressed, [])
-
-    def test_only_a_codex_child_gets_no_extra_enter(self):
+    def test_only_claude_and_cursor_children_wait_for_their_box_to_be_drawn(self):
         folder = Path.home() / "workproj"
         folder.mkdir(exist_ok=True)
         terms = mock.Mock()
@@ -886,7 +801,7 @@ class AskSubmitted(unittest.TestCase):
         boss = Speaker("boss", "claude", "job", Tab("tmux", "%3"))
         for agent in ("cursor", "codex"):
             Chains.setUp(self)
-            with mock.patch("voice.desktop.tmux.submit_pending") as pending, \
+            with mock.patch("voice.desktop.tmux.press_enter_while_in_box", return_value=InBox.LEFT) as pending, \
                     mock.patch("voice.minions._codex_trusted", return_value=[folder]), \
                     mock.patch("voice.desktop.tmux.composer_ready") as ready, \
                     mock.patch("voice.permissions.cursor_runs_everything", return_value=False), \
@@ -897,11 +812,10 @@ class AskSubmitted(unittest.TestCase):
                     mock.patch("voice.minions._server", return_value=server):
                 code = deploy(["--agent", agent, "--folder", str(folder), "--ask", "look"], lambda: boss)
             self.assertEqual(code, 0, agent)
-            if agent == "cursor":  # the Cursor CLI's box is read like Claude's: an ask typed early sat unsent
-                pending.assert_called_once()
+            pending.assert_called_once()  # every agent's ask is seen out of its box
+            if agent == "cursor":  # the Cursor CLI's box is waited for like Claude's: an ask typed early sat unsent
                 ready.assert_called_once()
             else:
-                pending.assert_not_called()
                 ready.assert_not_called()
             if agent == "codex":
                 self.assertIn('approvals_reviewer="user"', start.call_args.kwargs["flags"])
@@ -928,7 +842,7 @@ class AskSubmitted(unittest.TestCase):
         server = mock.Mock()
         server.trusted_folders.return_value = [str(folder)]
         server.spawned.return_value = []
-        return [mock.patch("voice.desktop.tmux.submit_pending", return_value=True),
+        return [mock.patch("voice.desktop.tmux.press_enter_while_in_box", return_value=InBox.LEFT),
                 mock.patch("voice.desktop.tmux.composer_ready"),
                 mock.patch("voice.desktop.tmux.pane_pids", return_value=None),
                 mock.patch("voice.desktop.tmux.start", side_effect=start),

@@ -364,13 +364,22 @@ def write_json(path: Path, data: dict | list, private: bool = False) -> None:
 
 
 @contextmanager
-def file_lock(path: Path, mode: str = "a"):
+def file_lock(path: Path, mode: str = "a", wait: float | None = None):
     """An exclusive flock on `path` for the block: one read-change-write at a time across processes, and across
     threads too (each opens the file anew). Mode "a" makes the lock file when missing; "r+" locks a file that holds
-    its own data, read and written through the handle this yields (it must exist)."""
+    its own data, read and written through the handle this yields (it must exist). wait: seconds to wait for a
+    holder to let go before TimeoutError; None waits as long as it takes."""
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, mode) as handle:
-        fcntl.flock(handle, fcntl.LOCK_EX)
+        until = None if wait is None else time.monotonic() + wait
+        while True:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX if until is None else fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= until:
+                    raise TimeoutError(f"{path.name} is still held") from None
+                time.sleep(0.05)
         try:
             yield handle
         finally:

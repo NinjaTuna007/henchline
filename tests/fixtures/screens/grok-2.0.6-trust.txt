@@ -1,0 +1,34 @@
+
+  /t/h/grok/website
+
+
+                                                ⠀⠀⠀⠀⢀⣠⣴⣦⣄⡀⠀⠀⠀⠀
+                                                ⠀⣀⣤⣶⣿⣿⣿⣿⣿⣿⣶⣤⣀⠀
+                                                ⠀⣿⣶⣤⣀⠀⠀⠀⠀⠀⠀⢠⣿⠀
+                                                ⠀⣿⣿⣿⣿⣷⣦⠀⠀⠀⣰⣿⣿⠀
+                                                ⠀⣿⣿⣿⣿⣿⣿⠀⠀⣰⣿⣿⣿⠀
+                                                ⠀⠉⠛⠿⣿⣿⣿⠀⣼⣿⠿⠛⠉⠀
+                                                ⠀⠀⠀⠀⠈⠙⠻⠞⠋⠁⠀⠀⠀⠀
+
+
+                                 Do you trust the contents of this directory?
+                                         /tmp/hl-screens/grok/website
+
+                           Grok Build may run or modify contents in this directory,
+                                            posing security risks.
+
+                                        Yes, proceed                 y
+                                        No, quit                     n
+
+
+
+
+
+
+
+
+
+
+
+                                                                                 Grok Build  2.0.6 [unified]
+

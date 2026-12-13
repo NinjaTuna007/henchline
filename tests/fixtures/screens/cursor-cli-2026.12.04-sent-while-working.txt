@@ -1,0 +1,34 @@
+  17. Seventeen syllables form a haiku.
+  18. Eighteen holes finish the course.
+  19. Nineteen steps lead to the door.
+  20. Twenty pages remain to read.
+  21. Twenty-one wins the card game.
+  22. Twenty-two ducks cross the road.
+  23. Twenty-three pairs of chromosomes we carry.
+  24. Twenty-four hours fill a day.
+  25. Twenty-five cents is a quarter.
+  26. Twenty-six letters form the alphabet.
+  27. Twenty-seven clouds drift by.
+  28. Twenty-eight days has February.
+  29. Twenty-nine comes in a leap year.
+  30. Thirty minutes is half an hour.
+  31. Thirty-one days has December.
+  32. Thirty-two teeth fill an adult mouth.
+  33. Thirty-three spins a vinyl record.
+  34. Thirty-four apples fill the basket.
+  35. Thirty-five kites fly at the beach.
+  36. Thirty-six inches make a yard.
+
+ ┌─ follow-ups ───────────────────────────────────────────────────────────────────────────────────────────┐
+ │ ○ [note] QUEUED: afterwards also say the word kiwi.                                                    │
+ │ enter steer · ↑ select/edit · esc cancel                                                               │
+ └────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+
+ ⠀⠞ Working  363 tokens
+    Tip: Cursor CLI is now Grok Build! Run `cursor-agent update` to switch.
+ ▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄
+  → Add a follow-up                                                                           ctrl+c to stop
+ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+  Claude Opus 5.5 300K Medium                                                                 Run Everything
+  /tmp/hl-screens/cursor/website
+

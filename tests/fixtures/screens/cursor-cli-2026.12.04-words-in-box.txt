@@ -1,0 +1,34 @@
+
+  ╭────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+  │                                                                                                        │
+  │  ⚠ Workspace Trust Required                                                                            │
+  │                                                                                                        │
+  │  Cursor Agent can execute code and access files in this directory.                                     │
+  │                                                                                                        │
+  │  Do you trust the contents of this directory?                                                          │
+  │                                                                                                        │
+  │    /tmp/hl-screens/cursor/website                                                                      │
+  │                                                                                                        │
+  │                                                                                                        │
+  │    [a] Trust this workspace                                                                            │
+  │    [q] Quit                                                                                            │
+  │                                                                                                        │
+  │  ⏳ Trusting workspace...                                                                              │
+  │                                                                                                        │
+  ╰────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+
+  Cursor Agent
+  v2026.12.04-3564be9
+  Tip: Cursor CLI is now Grok Build! Run `cursor-agent update` to switch.
+
+
+ ▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄
+  → [note] Reply with the single word ok.
+ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+  Claude Opus 5.5 300K Medium                                                                 Run Everything
+  /tmp/hl-screens/cursor/website
+
+
+
+

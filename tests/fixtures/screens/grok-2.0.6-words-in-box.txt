@@ -1,0 +1,34 @@
+
+  /t/h/grok/website                                                                   0 / 300k │ [Dashboard]
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  ╭────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+  │ ❯ [note] Reply with the single word ok.                                                                │
+  ╰────────────────────────────────────────────────────────────── Claude Opus 5.5 (high) · always-approve ─╯
+
+  Enter:send  │  Alt+Enter:newline  │  Shift+Tab:mode  │  Ctrl+x:shortcuts                         [unified]
+

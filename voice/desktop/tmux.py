@@ -16,6 +16,7 @@ import subprocess
 import threading
 import time
 from collections.abc import Callable
+from enum import Enum
 from pathlib import Path
 
 from voice.agents import process
@@ -387,26 +388,104 @@ def _composer(lines: list[str]) -> list[str] | None:
     return lines[rules[-2] + 1:end]
 
 
-DIALOG = re.compile(r"❯\s*\d+\.|do you want", re.I)  # a numbered choice: Enter would pick an answer
+QUESTION_NEAR = 30  # lines from the bottom of a pane with no box within which its question is
+CODEX_MARK = "›"  # Codex draws no box: its prompt is the last line so marked, above its one-line footer
+CHOICE = re.compile(r"[❯›]\s*\d+\.")  # a numbered choice under the prompt mark: Enter would pick that answer
+DO_YOU_WANT = re.compile(r"do you want", re.I)  # how Claude words a permission question
 
 
-def _dialog(lines: list[str]) -> bool:
-    """A question waiting for an answer below the transcript: after the last rule, or anywhere on a screen that
-    isn't the usual box (a dialog replaces it). The transcript above, the user's own echoed words, doesn't count."""
+def _plain(text: str) -> str:
+    """Text as it can be compared between what was typed and what a screen shows: one space between words, and
+    without the zero-width space the Cursor CLI's slash is disarmed with (a capture may or may not keep it)."""
+    return " ".join(text.replace("\u200b", "").split())
+
+
+def _dialog(lines: list[str], words: str = "") -> bool:
+    """A question waiting for an answer, where one is drawn: below the prompt box; in a frame that is the
+    question's own (the Cursor CLI frames its trust question as Grok Build frames its prompt); or, on a pane with
+    no box, from Codex's last "›" line down, else at the bottom of the pane. Never in a line that is part of
+    `words`, just typed there ("do you want the long version?" is not a question of the agent's), nor up in the
+    transcript, where an agent's answer or the user's echoed "1. …" would read as one."""
     lines = _trimmed(lines)
+    typed = _plain(words)
+    trusts = [words for words, *_ in TRUST_QUESTIONS.values()] + [(words,) for words, *_ in _TRUST_KEYS.values()]
+
+    def ours(line: str) -> bool:
+        held = _box_words(line)
+        return bool(held) and held in typed
+
+    def numbered(shown: list[str]) -> bool:
+        # A choice numbered right after the prompt mark is a question even when the typed words quote it ("pick
+        # 1. Yes, continue"): Henchline's own messages start with a tag, a slash or a report's mark, never so
+        return any(CHOICE.search(line) or (DO_YOU_WANT.search(line) and not ours(line)) for line in shown)
+
+    def trust_asked(shown: list[str]) -> bool:  # a trust question has no numbered choice
+        return any(phrase in line.lower() for line in shown if not ours(line) for words in trusts for phrase in words)
     end = _bottom_edge(lines)
-    if end is not None:  # the footer: a question is drawn there, not in the transcript above the box
-        lines = lines[end + 1:]
-    return any(DIALOG.search(line) for line in lines)
+    if end is not None:
+        frame = _composer(lines) or []
+        is_prompt = any(_box_line(line).startswith(PROMPTS) for line in frame)
+        return numbered(lines[end + 1:]) or (not is_prompt and trust_asked(frame))
+    marked = [i for i, line in enumerate(lines) if line.startswith(CODEX_MARK)]
+    if marked:
+        return numbered(lines[marked[-1]:])
+    return numbered(lines[-QUESTION_NEAR:]) or trust_asked(lines[-QUESTION_NEAR:])
 
 
-def _pending(box: list[str], marker: str) -> bool:
-    """The words are still in the box: its first line is the prompt mark and the marker, or a paste placeholder."""
-    first = next((_box_line(line) for line in box if _box_line(line)), "")
-    mark = next((m for m in PROMPTS if first.startswith(m)), "")
-    if mark and first.removeprefix(mark).lstrip().startswith(marker):
-        return True
-    return any("[Pasted text" in _box_line(line) for line in box)
+class InBox(Enum):
+    """Where words typed into an agent's pane are, by its screen. Read only to decide whether Enter may be pressed
+    again: what is told to the user about a message comes from the agent's own record where it has one."""
+
+    LEFT = "left its box"
+    STILL_THERE = "still in its box"
+    QUESTION_UP = "a question is on its screen"  # Enter would answer it
+    NO_BOX = "no prompt box found"  # nothing to check against: neither pressed nor claimed
+
+
+PASTE_MARKS = ("[Pasted text", "[Pasted:")  # a long paste shown folded: Claude's, Grok Build's
+BOX_LINE_LEAST = 12  # characters a box line must have to count as part of the words: fewer says too little
+CODEX_NEAR = 12  # lines from the bottom within which Codex's prompt line is
+
+
+def _codex_box(lines: list[str]) -> list[str] | None:
+    """Codex's prompt: from its last "›" line to its footer, when no answer of Codex's ("•") follows it."""
+    lines = _trimmed(lines)
+    marked = [i for i, line in enumerate(lines) if line.startswith(CODEX_MARK)]
+    if not marked or len(lines) - marked[-1] > CODEX_NEAR or len(lines) < 2:
+        return None
+    box = lines[marked[-1]:-1]  # the last line is its footer (model and folder)
+    return None if any(line.startswith("•") for line in box) else box
+
+
+def _box_words(line: str) -> str:
+    """What a box line holds: without its border, its prompt mark and the space around them."""
+    text = line.strip().strip(GROK_SIDE).strip()
+    for mark in (*PROMPTS, CODEX_MARK):
+        text = text.removeprefix(mark)
+    return _plain(text)
+
+
+def words_in_box(lines: list[str], words: str) -> InBox:
+    """Where `words`, just typed into a pane whose screen reads `lines`, are. Still in the box when a line of the
+    box is part of them (a long message is wrapped, and the Cursor CLI scrolls its start out of the box), or the
+    box shows a folded paste. A box holding anything else (the agent's hint text, a draft of the user's) has let
+    them go."""
+    if _dialog(lines, words):
+        return InBox.QUESTION_UP
+    box = _composer(lines)
+    if box is None:
+        box = _codex_box(lines)
+    if box is None:
+        return InBox.NO_BOX
+    typed = _plain(words)
+    held = [line for line in map(_box_words, box) if line]
+    if any(mark in line for line in held for mark in PASTE_MARKS):
+        return InBox.STILL_THERE
+    # One line of the box, or all of them read on as one (short lines each say too little alone)
+    for part in (*held, " ".join(held)):
+        if part in typed and (len(part) >= BOX_LINE_LEAST or part == typed):
+            return InBox.STILL_THERE
+    return InBox.LEFT
 
 
 def composer_ready(tab: Tab, wait: float = 15.0) -> bool:
@@ -420,23 +499,43 @@ def composer_ready(tab: Tab, wait: float = 15.0) -> bool:
     return False
 
 
-def submit_pending(tab: Tab, marker: str, tries: int = 3, pause: float = 1.0) -> bool:
+# Seconds from one look at the box to the next, the first counted from the words' Enter. A look that finds them
+# gone ends it, so a message that went in is known within a quarter of a second; Enter is pressed again only from
+# PRESS_FROM on
+SECONDS_BETWEEN_LOOKS = (0.25, 0.35, 0.4, 1.0, 1.0, 1.0)
+PRESS_FROM = 2  # the look (counted from 0) from which Enter may be pressed again: a full second after the first
+PANE_WAIT = 30.0  # seconds a message waits for another's typing into the same pane to finish
+
+
+def press_enter_while_in_box(tab: Tab, words: str, may_press: Callable[[], bool]) -> InBox:
     """After typing, the words must have left the prompt box. A multi-line paste can swallow the Enter that
-    follows it (a deploy's ask sat unsent, 2026-11-21), so Enter is pressed again while the box still holds the
-    marker. Claude's and the Cursor CLI's layouts. True when the box no longer holds it, or the box can't be found (nothing to
-    check against). Also True, with no press, when a question is waiting below the transcript: Enter would answer
-    it, and what happened to the ask is unknown, so the pane is left for the user rather than ended."""
-    for attempt in range(tries + 1):
+    follows it (a deploy's ask sat unsent, 2026-11-21; a wake-up line merged with the next text, 2026-11-17), so
+    Enter is pressed again while the box still holds them: up to three times, each only after the screen was just
+    read (a question on it gets no Enter) and may_press() agrees: the agent's own record that it is not asking,
+    where it has one. Where the words are at the end: STILL_THERE means they were typed and not taken;
+    QUESTION_UP also when it was the record that said so. Words an agent queues behind its work are drawn
+    outside the box by all four (the sent-while-working screens), so they have left it and get no second Enter."""
+    state = InBox.NO_BOX
+    for look, pause in enumerate(SECONDS_BETWEEN_LOOKS):
         time.sleep(pause)
-        lines = out("capture-pane", "-p", "-t", tab.address).splitlines()
-        if _dialog(lines):
-            return True
-        box = _composer(lines)
-        if box is None or not _pending(box, marker):
-            return True
-        if attempt < tries:
+        state = words_in_box(out("capture-pane", "-p", "-t", tab.address).splitlines(), words)
+        if state is not InBox.STILL_THERE:
+            return state
+        if PRESS_FROM <= look < len(SECONDS_BETWEEN_LOOKS) - 1:
+            if not may_press():
+                return InBox.QUESTION_UP
             tmux("send-keys", "-t", tab.address, "Enter")
-    return False
+    return state
+
+
+def locked_pane(address: str):
+    """One message at a time into a pane from a delivery or a deploy, across Henchline's processes (the call
+    server, hands-free, the handsfree command): held from the paste until its words are seen to have left the box,
+    so a second message can't be pasted onto a first that is still there. TimeoutError when another's typing there
+    hasn't finished within PANE_WAIT. Keys Henchline presses elsewhere (a model or mode switch, a spoken answer to
+    a question, a cut-in's later Enters) don't take it."""
+    from voice.state import STATE, file_lock
+    return file_lock(STATE / "typing" / (re.sub(r"[^A-Za-z0-9]+", "_", address) or "pane"), wait=PANE_WAIT)
 
 
 def pane_pid(tab: Tab) -> int:
@@ -592,6 +691,9 @@ class WithTmux(Terminals):
         # Through a paste buffer from stdin: the words are never tmux arguments, so a leading "-" or a trailing ";"
         # (tmux's command separator) can't be read as tmux's own, and a newline doesn't send early
         # Control characters gone first: an ESC[201~ in the words would end the paste early and type the rest as keys
+        if out("display-message", "-p", "-t", tab.address, "#{pane_in_mode}") == "1":
+            # Scrolled back by someone attached (tmux's copy mode): keys would go to the scrollback, not the agent
+            tmux("send-keys", "-t", tab.address, "-X", "cancel")
         buffer = f"henchline-{os.getpid()}-{time.monotonic_ns()}"
         loaded = tmux("load-buffer", "-b", buffer, "-", given=typeable(text))
         pasted = loaded and loaded.returncode == 0 and tmux("paste-buffer", "-d", "-p", "-b", buffer, "-t", tab.address)

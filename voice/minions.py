@@ -22,7 +22,6 @@ from voice.state import HANDSFREE_LOG, SPEAKERS, Speaker, log, recent_speakers
 AGENTS = ("claude", "cursor", "codex", "grok")
 # session/new is allowed 40 s. A few more so a slow open is not killed as it returns.
 SESSION_OPEN_S = 45
-ASK_MARK = "[henchline · deploy]"
 ASK_PREFIX = '[henchline · deploy] You were started by another agent. Report back with `handsfree report "…"`.\n\n'
 
 
@@ -295,9 +294,18 @@ def _launch(chain: str, slot: str, boss: Speaker, depth: int, agent: str, folder
         tmux.end(tab)
         print(f"not started: {agent} asked whether to trust {match.name}, and a deploy never answers that")
         return 1
-    # The box was drawn first, and the ask must actually leave it: a multi-line paste can keep its Enter
-    typed = desktop().terminals.type_line(tab, ASK_PREFIX + ask) and (
-        agent not in ("claude", "cursor") or tmux.submit_pending(tab, ASK_MARK))
+    # The box was drawn first, and the ask must actually leave it: a multi-line paste can keep its Enter. A
+    # question that came up instead, or a pane with no box to read, is left for the user rather than ended
+    def not_asking() -> bool:  # a Claude's own record; the others have none, and their screen is read each time
+        from voice import resume
+        pid = desktop().terminals.agent_pid(tab) if agent == "claude" else 0
+        return not (pid and resume.claude_waiting(pid))
+    try:
+        with tmux.locked_pane(tab.address):
+            typed = desktop().terminals.type_line(tab, ASK_PREFIX + ask) and (
+                tmux.press_enter_while_in_box(tab, ASK_PREFIX + ask, not_asking) is not tmux.InBox.STILL_THERE)
+    except TimeoutError:  # something else is typing into the pane this deploy just started: not the ask
+        typed = False
     if not typed:
         tmux.end(tab)
         print(f"{agent} started in {match.name} (tmux {tab.address}), but the ask was not typed")

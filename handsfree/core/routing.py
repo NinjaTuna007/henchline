@@ -8,6 +8,7 @@ into the Cursor editor's chat for an agent that lives there.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -1217,6 +1218,7 @@ def deliver_words(text: str, heard: Heard, to: Speaker | None = None, urgent: bo
             cursor_cli.clear_picker(tab.address)  # a leftover `/model` would swallow this message into its filter
         if not command:
             message = cursor_cli.disarm(message)
+    in_box = None  # where the typed words are, by the pane's screen, when that was looked at
     taken = None
     if again:  # cut in: steered until Cursor's own transcript shows these words taken in, not by reading the screen
         from voice import pickup
@@ -1230,23 +1232,44 @@ def deliver_words(text: str, heard: Heard, to: Speaker | None = None, urgent: bo
                 start = 0
             taken = lambda: pickup.cursor_took(record, wanted, start)  # noqa: E731
     terminals = desktop().terminals
-    # A child's successful type and its correction journal line share the close lock. Ending either sees and
-    # reports these words, or closes first and makes type_line fail: there is no accepted-but-unreported gap.
-    with chains.delivery_guard(speaker.session, tab.address, speaker.pid) as remember:
-        # A Grok helper's pane is an ACP transcript. The words are one prompt, not keystrokes. A Grok chat in a
-        # tab is typed into like any other.
-        if speaker.agent == "grok" and not speaker.in_cli_screen:
-            from voice.grok_acp import send_prompt
-            why = send_prompt(tab.address, message)
-            typed = not why
-            if why:
-                log(HANDSFREE_LOG, f"grok {tab.address}: {why}")
-                return refuse(Refusal.AGENT_GONE, f"I heard you, but {why}.", quiet)
-        else:
-            # tmux, Konsole and a Cursor terminal steer with "again"; a plain X11 terminal types just the words
-            typed = terminals.type_line(tab, message, again=again, taken=taken) if again else terminals.type_line(tab, message)
-        if typed and remember:
-            remember(text)
+    from voice.desktop import tmux
+    # A Grok helper's pane is an ACP transcript. The words are one prompt, not keystrokes. A Grok chat in a tab is
+    # typed into like any other.
+    prompted = speaker.agent == "grok" and not speaker.in_cli_screen
+    # A tmux pane takes one message at a time, from the paste until its words are seen to have left the box: a
+    # second message pasted onto a first that is still there would go in as one with it (2026-11-17)
+    one_at_a_time = tab.owner == tmux.OWNER and not prompted
+    with contextlib.ExitStack() as pane:
+        if one_at_a_time:
+            try:
+                pane.enter_context(tmux.locked_pane(tab.address))
+            except TimeoutError:
+                log(HANDSFREE_LOG, f"{tab.address}: another message was still being typed there after "
+                    f"{tmux.PANE_WAIT:.0f} s")
+                return refuse(Refusal.PANE_BUSY, "I heard you, but another message is still being typed into that "
+                              "terminal, so I didn't type this one. Say it again in a moment.", quiet)
+        # A child's successful type and its correction journal line share the close lock. Ending either sees and
+        # reports these words, or closes first and makes type_line fail: there is no accepted-but-unreported gap.
+        # (The look at the box afterwards is outside it: reports, deploys and the phone's team list don't wait
+        # for that.)
+        with chains.delivery_guard(speaker.session, tab.address, speaker.pid) as remember:
+            if prompted:
+                from voice.grok_acp import send_prompt
+                why = send_prompt(tab.address, message)
+                typed = not why
+                if why:
+                    log(HANDSFREE_LOG, f"grok {tab.address}: {why}")
+                    return refuse(Refusal.AGENT_GONE, f"I heard you, but {why}.", quiet)
+            else:
+                # tmux, Konsole and a Cursor terminal steer with "again"; a plain X11 terminal types just the words
+                typed = terminals.type_line(tab, message, again=again, taken=taken) if again \
+                    else terminals.type_line(tab, message)
+            if typed and remember:
+                remember(text)
+        if typed and one_at_a_time and not again:  # (a cut-in presses its own Enters until Cursor has them)
+            # Enter again while the box still holds them, never into a question: the screen is read before each
+            # press, and a Claude's own record must say it isn't asking
+            in_box = tmux.press_enter_while_in_box(tab, message, lambda: not claude_question(speaker, tab))
     from voice.desktop import cursor_term
     if not typed:
         log(HANDSFREE_LOG, f"typing into {tab.address} failed")
@@ -1266,6 +1289,20 @@ def deliver_words(text: str, heard: Heard, to: Speaker | None = None, urgent: bo
         # The bridge got the words but never answered: they may be in, so not sent again, and the user told so
         log(HANDSFREE_LOG, f"Cursor terminal {tab.address}: {unsure}")
         note = f"I may have typed that: {unsure}. Check before sending it again."
+        if not quiet and not (AWAY.exists() and not in_call()):
+            say(note)
+        return Delivery.done(note)
+    if in_box is not None and in_box is not tmux.InBox.LEFT and in_box is not tmux.InBox.NO_BOX:
+        # Typed, and not taken: said as that, with the one reason Henchline can read from the agent's own records
+        log(HANDSFREE_LOG, f"{speaker.agent} {tab.address}: typed, but {in_box.value}")
+        from voice import usage
+        why = ("it is still sitting in its box: the Enter wasn't taken" if in_box is tmux.InBox.STILL_THERE
+               else "a question is on its screen, and my Enter may have answered it")
+        # (what the agent's own records already say of its limits: reading them anew can take Cursor 20 s)
+        note = " ".join(part for part in (
+            f"I typed that to {speaker.spoken()}, but {why}.",
+            usage.exhausted_note(speaker.agent, speaker.session, ask=False),
+            "Look at its screen before sending it again.") if part)
         if not quiet and not (AWAY.exists() and not in_call()):
             say(note)
         return Delivery.done(note)

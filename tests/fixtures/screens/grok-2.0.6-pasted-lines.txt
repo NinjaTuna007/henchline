@@ -1,0 +1,34 @@
+
+  /t/h/grok/website                                                                   0 / 300k │ [Dashboard]
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+               ╭─────────────────────────────────────────────────────────────────────────────╮
+               │[note] line one of a longer message                                          │
+               │line two                                                                     │
+               │line three                                                                   │
+               │line four                                                                    │
+               │line five                                                                    │
+               │line six                                                                     │
+               ╰─ paste again or double-click to expand ─────────────────────────────────────╯
+
+                                                                             Input cleared · ctrl+z to undo
+
+  ╭────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+  │ ❯ [Pasted: 6 lines]                                                                                    │
+  ╰────────────────────────────────────────────────────────────── Claude Opus 5.5 (high) · always-approve ─╯
+
+  Enter:send  │  Alt+Enter:newline  │  Shift+Tab:mode  │  Ctrl+x:shortcuts                         [unified]
+

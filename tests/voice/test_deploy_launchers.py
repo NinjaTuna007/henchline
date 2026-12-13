@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest import mock
 
 from tests import sandbox  # noqa: F401  (first: a throwaway HOME)
+from voice.desktop.tmux import InBox
 from voice import chains, minions
 from voice.desktop import Tab
 from voice.launchers import Launcher
@@ -35,7 +36,7 @@ class Deploying(unittest.TestCase):
                       mock.patch("voice.desktop.tmux.start", self.start),
                       mock.patch("voice.desktop.tmux.launcher_failure", lambda tab, launcher, up: self.failure),
                       mock.patch("voice.desktop.tmux.composer_ready", return_value=True),
-                      mock.patch("voice.desktop.tmux.submit_pending", return_value=True),
+                      mock.patch("voice.desktop.tmux.press_enter_while_in_box", return_value=InBox.LEFT),
                       mock.patch("voice.desktop.tmux.pane_pid", return_value=42),
                       mock.patch("voice.desktop.tmux.pane_pids", return_value={}),
                       mock.patch("voice.desktop.tmux.end"),

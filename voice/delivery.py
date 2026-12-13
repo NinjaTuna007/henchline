@@ -34,6 +34,7 @@ class Refusal(str, Enum):
     NO_TAB = "no terminal tab"
     AGENT_GONE = "the agent isn't running"
     TERMINAL_GONE = "the terminal is gone"
+    PANE_BUSY = "another message is being typed there"  # its typing into that tmux pane hasn't finished
     AGENT_ASKING = "the agent is asking on its screen"  # a permission prompt or another question: Enter answers it
 
     @classmethod

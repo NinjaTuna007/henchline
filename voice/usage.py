@@ -341,6 +341,11 @@ def cursor_plan(wait: float = 20.0, fresh: bool = False) -> tuple[list[dict], li
         return limits, notes
 
 
+def cursor_plan_kept() -> list[dict]:
+    """Cursor's plan usage as last asked, while that is still kept (ten minutes); [] otherwise. Asks nothing."""
+    return _plan[1] if time.time() - _plan[0] < PLAN_FOR else []
+
+
 def _plan_set(limits: list[dict], notes: list[str]) -> None:
     global _plan
     _plan = (time.time(), limits, notes)
@@ -617,6 +622,29 @@ def words(found: dict, which: str) -> str:
         if not line.endswith("."):
             line += "."
     return line
+
+
+def exhausted_note(agent: str, session: str, ask: bool = True) -> str:
+    """What to tell the user about a message for an agent whose reported account window is full; "" when it isn't,
+    or the agent reports none. A read that fails is "": this note never turns a typed message into an error.
+    Cursor's plan is asked of its CLI, which may take up to 20 s and is then kept ten minutes, as on the Usage
+    tab; ask=False goes by what is kept, for a caller the user is waiting on."""
+    try:
+        if agent == "claude":
+            # A local model run through Claude's terminal protocol has a status record but no cloud rate limits.
+            # Do not attach another Claude session's cloud-account warning to that local chat.
+            limits = claude_account() if claude(session).get("limits") else []
+        elif agent == "codex":
+            limits = codex(session).get("limits") or []
+        elif agent == "cursor":
+            limits = cursor_plan()[0] if ask else cursor_plan_kept()
+        else:
+            limits = []
+        return exhausted(agent, limits)
+    except Exception as exc:  # noqa: BLE001 - advisory only
+        from voice.state import HANDSFREE_LOG, log
+        log(HANDSFREE_LOG, f"usage for a message's note couldn't be read ({type(exc).__name__})")
+        return ""
 
 
 def exhausted(agent: str, limits: list[dict], now: float | None = None) -> str:

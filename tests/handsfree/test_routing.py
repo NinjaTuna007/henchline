@@ -618,6 +618,110 @@ class Refusals(unittest.TestCase):
         self.assertEqual(boss.pid, me)
 
 
+class SeenOutOfItsBox(unittest.TestCase):
+    """Words typed into a tmux pane are seen to leave its prompt box, and said plainly when they didn't."""
+
+    def deliver(self, in_box, agent: str = "codex", urgent: bool = False, limit: str = ""):
+        from voice.desktop import tmux
+        speaker = routing.Speaker(f"{agent}-_work_project", agent, "project", Tab("tmux", "%1"), pid=4242, born=7)
+        terms = mock.Mock()
+        terms.agent_running.return_value = True
+        terms.agent_pid.return_value = 4242
+        terms.type_line.return_value = True
+        order: list[str] = []
+        terms.type_line.side_effect = lambda *a, **k: order.append("typed") or True
+
+        class Locked:
+            def __enter__(self): order.append("locked")
+            def __exit__(self, *_): order.append("let go")
+
+        def seen(tab, words, may_press):
+            order.append("looked")
+            self.may_press = may_press
+            return in_box() if callable(in_box) else in_box
+        with mock.patch.object(routing, "place", return_value=""), \
+                mock.patch.object(routing, "in_call", return_value=False), \
+                mock.patch("voice.agents.started", return_value=7), \
+                mock.patch.object(routing, "say") as said, \
+                mock.patch.object(routing, "desktop", return_value=mock.Mock(terminals=terms)), \
+                mock.patch.object(tmux, "locked_pane", return_value=Locked()), \
+                mock.patch.object(tmux, "press_enter_while_in_box", side_effect=seen), \
+                mock.patch("voice.usage.exhausted_note", return_value=limit), \
+                mock.patch("voice.cursor_cli.clear_picker"):
+            got = routing.deliver_words("carry on", routing.Heard.TEXTED, to=speaker, urgent=urgent)
+        return got, said, order
+
+    def test_words_that_left_the_box_are_just_sent(self):
+        from voice.desktop.tmux import InBox
+        got, said, order = self.deliver(InBox.LEFT)
+        self.assertEqual((bool(got), got.why), (True, ""))
+        said.assert_not_called()
+        self.assertEqual(order, ["locked", "typed", "looked", "let go"])  # one typist until they are out
+
+    def test_words_still_in_the_box_are_said_with_the_reason_the_agent_reports(self):
+        from voice.desktop.tmux import InBox
+        limit = "Codex reports Weekly limit at 100%, so this chat may not answer until the limit resets."
+        got, said, _ = self.deliver(InBox.STILL_THERE, limit=limit)
+        self.assertTrue(got)  # typed: not to be sent again blindly
+        self.assertIn("still sitting in its box", got.why)
+        self.assertIn(limit, got.why)
+        self.assertIn("before sending it again", got.why)
+        said.assert_called_once_with(got.why)
+
+    def test_a_question_that_came_up_while_typing_is_said(self):
+        from voice.desktop.tmux import InBox
+        got, said, _ = self.deliver(InBox.QUESTION_UP)
+        self.assertIn("a question is on its screen, and my Enter may have answered it", got.why)
+        said.assert_called_once()
+
+    def test_enter_may_be_pressed_again_only_while_a_claudes_own_record_says_it_isnt_asking(self):
+        from voice.desktop.tmux import InBox
+        asked: list[bool] = []
+
+        def look():  # the look asks before each press: once with Claude asking nothing, once with it asking
+            with mock.patch.object(routing, "claude_question", return_value=""):
+                asked.append(self.may_press())
+            with mock.patch.object(routing, "claude_question", return_value="Claude is asking your permission"):
+                asked.append(self.may_press())
+            return InBox.LEFT
+        with mock.patch.object(routing, "claude_asking", return_value=""):
+            self.deliver(look, agent="claude")
+        self.assertEqual(asked, [True, False])
+
+    def test_a_pane_another_message_is_still_being_typed_into_is_refused_not_typed_over(self):
+        from voice.delivery import Refusal
+        from voice.desktop import tmux
+        from voice.desktop.tmux import InBox
+        with mock.patch.object(tmux, "locked_pane", side_effect=TimeoutError("still held")) as locked:
+            speaker = routing.Speaker("codex-_work_project", "codex", "project", Tab("tmux", "%1"), pid=4242, born=7)
+            terms = mock.Mock()
+            terms.agent_running.return_value = True
+            terms.agent_pid.return_value = 4242
+            with mock.patch.object(routing, "place", return_value=""), \
+                    mock.patch.object(routing, "in_call", return_value=False), \
+                    mock.patch("voice.agents.started", return_value=7), \
+                    mock.patch.object(routing, "say") as said, \
+                    mock.patch.object(routing, "desktop", return_value=mock.Mock(terminals=terms)), \
+                    mock.patch.object(tmux, "press_enter_while_in_box", return_value=InBox.LEFT):
+                got = routing.deliver_words("carry on", routing.Heard.TEXTED, to=speaker)
+        locked.assert_called_once_with("%1")
+        self.assertIs(got.refusal, Refusal.PANE_BUSY)
+        terms.type_line.assert_not_called()
+        said.assert_called_once_with(got.why)
+
+    def test_a_pane_with_no_box_is_not_claimed_either_way(self):
+        from voice.desktop.tmux import InBox
+        got, said, _ = self.deliver(InBox.NO_BOX)
+        self.assertEqual((bool(got), got.why), (True, ""))
+        said.assert_not_called()
+
+    def test_a_cut_in_presses_its_own_enters_and_is_not_looked_at_here(self):
+        from voice.desktop.tmux import InBox
+        with mock.patch("voice.pickup.cursor_log", return_value=None):
+            _, _, order = self.deliver(InBox.STILL_THERE, agent="cursor", urgent=True)
+        self.assertEqual(order, ["locked", "typed", "let go"])
+
+
 class GrokDelivery(unittest.TestCase):
     """One agent, two ways in: a chat in a tab is typed into, a helper gets a prompt on its driver's socket."""
 

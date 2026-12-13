@@ -1,0 +1,34 @@
+
+ ▐▛███▛█   Claude Code v2.1.332
+▝▜██████▀  Opus 5.5 · Claude Plan
+ ▝▝   ▝▝   /tmp/hl-screens/website
+
+
+❯ [phone · text] Reply with the single word ok.
+
+● Bash
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+✽ Polishing… (1s · ↓ 63 tokens · thinking)
+                                                                                ctrl+y to paste deleted text
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ 
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+  ⏵⏵ auto mode on (shift+tab to cycle) · esc to interrupt · ← 3 agents

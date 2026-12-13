@@ -1,0 +1,34 @@
+
+  /t/h/grok/website                                                                   0 / 300k │ [Dashboard]
+
+
+     ❯ [note] line one of a longer message                                                        12:26 PM
+       line two
+       line three …
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+   ⠋ Waiting for response… 1.4s                                                                  1.5s [stop]
+
+  ╭────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+  │ ❯                                                                                                      │
+  ╰────────────────────────────────────────────────────────────── Claude Opus 5.5 (high) · always-approve ─╯
+
+  Shift+Tab:mode  │  Ctrl+c:cancel  │  Ctrl+x:shortcuts                                            [unified]
+

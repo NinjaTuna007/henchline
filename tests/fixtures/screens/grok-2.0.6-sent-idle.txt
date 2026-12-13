@@ -1,0 +1,34 @@
+
+  /t/h/grok/website                                                                 45k / 300k │ [Dashboard]
+
+
+     ❯ [note] line one of a longer message                                                        12:26 PM
+       line two
+       line three …
+
+
+     ◆ Thought for 0.9s
+
+     Your message came through in full: a "[note]" tag and six lines, "line one of a longer       12:26 PM
+     message" through "line six". It doesn't ask me to do anything, so I haven't touched
+     anything.
+
+     If this was a check that long multi-line messages arrive whole, they do. If you meant to
+     send a task, send it and I'll start.
+
+     Worked for 6.4s
+
+
+
+
+
+
+
+
+
+  ╭────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+  │ ❯                                                                                                      │
+  ╰────────────────────────────────────────────────────────────── Claude Opus 5.5 (high) · always-approve ─╯
+
+  Shift+Tab:mode  │  Ctrl+x:shortcuts                                                              [unified]
+

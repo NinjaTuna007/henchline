@@ -1,0 +1,103 @@
+  172. One hundred seventy-two is four forty-threes.
+  173. One hundred seventy-three is a prime.
+  174. One hundred seventy-four is six twenty-nines.
+  175. One hundred seventy-five is seven twenty-fives.
+  176. One hundred seventy-six is sixteen elevens.
+  177. One hundred seventy-seven is three fifty-nines.
+  178. One hundred seventy-eight is twice eighty-nine.
+  179. One hundred seventy-nine is a prime.
+  180. One hundred eighty degrees is a full turnaround.
+  181. One hundred eighty-one is a palindromic prime.
+  182. One hundred eighty-two is fourteen thirteens.
+  183. One hundred eighty-three is three sixty-ones.
+  184. One hundred eighty-four is eight twenty-threes.
+  185. One hundred eighty-five is five thirty-sevens.
+  186. One hundred eighty-six is six thirty-ones.
+  187. One hundred eighty-seven is eleven seventeens.
+  188. One hundred eighty-eight is four forty-sevens.
+  189. One hundred eighty-nine is seven twenty-sevens.
+  190. One hundred ninety is ten nineteens.
+  191. One hundred ninety-one is a prime.
+  192. One hundred ninety-two is sixteen dozen.
+  193. One hundred ninety-three nations sit in the UN.
+  194. One hundred ninety-four is twice ninety-seven.
+  195. One hundred ninety-five is fifteen thirteens.
+  196. One hundred ninety-six is fourteen squared.
+  197. One hundred ninety-seven is a prime.
+  198. One hundred ninety-eight is eleven eighteens.
+  199. One hundred ninety-nine is a prime.
+  200. Two hundred is a double century.
+  201. Two hundred one is three sixty-sevens.
+  202. Two hundred two is a palindrome.
+  203. Two hundred three is seven twenty-nines.
+  204. Two hundred four is twelve seventeens.
+  205. Two hundred five is five forty-ones.
+  206. Two hundred six bones make an adult skeleton.
+  207. Two hundred seven is nine twenty-threes.
+  208. Two hundred eight is sixteen thirteens.
+  209. Two hundred nine is eleven nineteens.
+  210. Two hundred ten is a triangular number.
+  211. Two hundred eleven is a prime.
+  212. Two hundred twelve degrees boils water.
+  213. Two hundred thirteen is three seventy-ones.
+  214. Two hundred fourteen is twice one hundred seven.
+  215. Two hundred fifteen is five forty-threes.
+  216. Two hundred sixteen is six cubed.
+  217. Two hundred seventeen is seven thirty-ones.
+  218. Two hundred eighteen is twice one hundred nine.
+  219. Two hundred nineteen is three seventy-threes.
+  220. Two hundred twenty volts powers European outlets.
+  221. Two hundred twenty-one B is Baker Street.
+  222. Two hundred twenty-two is three twos.
+  223. Two hundred twenty-three is a prime.
+  224. Two hundred twenty-four is seven thirty-twos.
+  225. Two hundred twenty-five is fifteen squared.
+  226. Two hundred twenty-six is twice one hundred thirteen.
+  227. Two hundred twenty-seven is a prime.
+  228. Two hundred twenty-eight is nineteen dozen.
+  229. Two hundred twenty-nine is a prime.
+  230. Two hundred thirty is ten twenty-threes.
+  231. Two hundred thirty-one is a triangular number.
+  232. Two hundred thirty-two is eight twenty-nines.
+  233. Two hundred thirty-three is a Fibonacci prime.
+  234. Two hundred thirty-four is nine twenty-sixes.
+  235. Two hundred thirty-five is five forty-sevens.
+  236. Two hundred thirty-six is four fifty-nines.
+  237. Two hundred thirty-seven is a prime.
+  238. Two hundred thirty-eight is fourteen seventeens.
+  239. Two hundred thirty-nine is a prime.
+  240. Two hundred forty is twenty dozen.
+  241. Two hundred forty-one is a prime.
+  242. Two hundred forty-two is a palindrome.
+  243. Two hundred forty-three is three to the fifth.
+  244. Two hundred forty-four is four sixty-ones.
+  245. Two hundred forty-five is five forty-nines.
+  246. Two hundred forty-six is six forty-ones.
+  247. Two hundred forty-seven means always on.
+  248. Two hundred forty-eight is eight thirty-ones.
+  249. Two hundred forty-nine is three eighty-threes.
+  250. Two hundred fifty is a quarter of a thousand.
+
+
+  [henchline · report · from proof] QUEUED: afterwards also say the word kiwi.
+
+
+  ┌─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+  │ … Thought for 6ms                                                                                                           │
+  │ I'm noticing a slip on line 72, where the text reads "... no, of heartbeats." It's a self-correction that shouldn't be in   │
+  │ the                                                                                                                         │
+  │ output, so I'm considering a quiet fix with a corrected version of that line.                                               │
+  └─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+
+  Kiwi.
+
+  Line 72 in the list came out garbled. It should read: "72. Seventy-two beats per minute is a typical resting heart rate."
+
+
+ ▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄
+  → /​model is what I typed by mistake
+ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+  Claude Opus 5.5 300K Medium · 8.2%                                                                               Run Everything
+  /tmp/hl-screens/cursor/website
+
+
