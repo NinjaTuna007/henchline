@@ -247,13 +247,7 @@ class CallService : Service() {
     private var server = ""
     // One for the call and its reconnects. Pings every 5 s: a dropped connection is noticed in seconds, not half a
     // minute (the stall was heard as garbled catching-up, 2026-11-16)
-    // OkHttp hangs up when one ping goes unanswered for a whole interval. At 5 s a phone locked for a while (Wi-Fi
-    // power save, the VPN app throttled) lost the line every 10-60 s, and talkback with it (2026-11-21 19:12-19:18:
-    // 13 drops). 15 s rides out those stalls; a line that is really dead still goes within 15-30 s and is redialled.
-    // The signer goes in as an application interceptor here, not a network one as on the other clients: OkHttp runs no
-    // network interceptors on a WebSocket upgrade, so the call socket went out unsigned and a signed-only computer
-    // refused it (2026-12-12). The call's address never redirects, so one signature for the request is right.
-    private val client by lazy { OkHttpClient.Builder().pingInterval(15, TimeUnit.SECONDS).addInterceptor(LegacySigner).build() }
+    private val client by lazy { callSocketClient(LegacySigner) }
     @Volatile private var ended = false  // the screen was already told why the call ended
     private var reply: String? = null  // an answered ring's report-back address: told if the call can't connect
     @Volatile private var startedAt = 0L  // when the laptop answered: the call's length, for the history
