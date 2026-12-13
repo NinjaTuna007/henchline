@@ -792,98 +792,88 @@ class AskSubmitted(unittest.TestCase):
     SENT = ['❯ [henchline · deploy] You were started by another agent.', "✻ Thinking…", RULE, "❯ ", RULE,
             "  ⏵⏵ auto mode on"]
 
-    def test_enter_is_pressed_again_while_the_ask_is_still_in_the_box(self):
+    def submit(self, *screens: list[str], tries: int = 3) -> tuple[bool, list[tuple]]:
+        """submit_pending on a pane whose screen reads as each of `screens` in turn (the last one from then on).
+        Whether it submitted (Enter is pressed up to `tries` times, the screen read before each press and once
+        after), and the tmux calls it made. Only this thread's calls: an earlier typing test's "steer" thread
+        (tmux.steer_after, a daemon pressing Enter for a few seconds) may still be running, and the patches reach it
+        too (3 presses seen 2026-11-22; its list-panes call seen on a CI runner 2026-12-13)."""
         from voice.desktop import tmux
-        # Only this thread's calls: an earlier typing test's "steer" thread (tmux.steer_after, a daemon pressing
-        # Enter for a few seconds) may still be running, and the patch reaches it too (3 presses seen, 2026-11-22)
         here = threading.current_thread()
-        screens = iter(["\n".join(self.STUCK), "\n".join(self.STUCK), "\n".join(self.SENT)])
-        pressed = []
-        with mock.patch.object(tmux, "out", side_effect=lambda *a: next(screens) if threading.current_thread() is here else ""), \
-                mock.patch.object(tmux, "tmux", side_effect=lambda *a: pressed.append(a) if threading.current_thread() is here else None):
-            self.assertTrue(tmux.submit_pending(Tab("tmux", "%7"), "[henchline · deploy]", pause=0))
+        shown = iter("\n".join(screen) for screen in screens)
+        last = "\n".join(screens[-1])
+        pressed: list[tuple] = []
+
+        def on_this_thread() -> bool:
+            return threading.current_thread() is here
+
+        with mock.patch.object(tmux, "out", side_effect=lambda *a: next(shown, last) if on_this_thread() else ""), \
+                mock.patch.object(tmux, "tmux", side_effect=lambda *a: pressed.append(a) if on_this_thread() else None):
+            return tmux.submit_pending(Tab("tmux", "%7"), "[henchline · deploy]", tries=tries, pause=0), pressed
+
+    def test_enter_is_pressed_again_while_the_ask_is_still_in_the_box(self):
+        submitted, pressed = self.submit(self.STUCK, self.STUCK, self.SENT)
+        self.assertTrue(submitted)
         self.assertEqual(pressed, [("send-keys", "-t", "%7", "Enter")] * 2)
 
     def test_the_cursor_cli_box_is_read_too(self):
-        from voice.desktop import tmux
         top, bottom = " " + "▄" * 40, " " + "▀" * 40
         stuck = ["  Earlier.", top, "  → [henchline · deploy] You were started by another agent.", bottom,
                  "  Auto · 3%                    Run Everything", "  ~/website"]
         sent = ["  [henchline · deploy] You were started by another agent.", top, "  → Add a follow-up", bottom,
                 "  Auto · 3%                    Run Everything", "  ~/website"]
-        here = threading.current_thread()
-        screens = iter(["\n".join(stuck), "\n".join(sent)])
-        pressed = []
-        with mock.patch.object(tmux, "out", side_effect=lambda *a: next(screens) if threading.current_thread() is here else ""), \
-                mock.patch.object(tmux, "tmux", side_effect=lambda *a: pressed.append(a) if threading.current_thread() is here else None):
-            self.assertTrue(tmux.submit_pending(Tab("tmux", "%7"), "[henchline · deploy]", pause=0))
+        submitted, pressed = self.submit(stuck, sent)
+        self.assertTrue(submitted)
         self.assertEqual(pressed, [("send-keys", "-t", "%7", "Enter")])
 
     def test_the_grok_build_box_is_read_too(self):
-        from voice.desktop import tmux
         top = "  ╭" + "─" * 40 + "╮"
         bottom = "  ╰" + "─" * 8 + " Grok 4.7 (high) · always-approve " + "─" * 6 + "╯"
         stuck = ["  Earlier.", top, "  │ ❯ [henchline · deploy] You were started by another agent.", bottom, "",
                  "  Shift+Tab:mode"]
         sent = ["  [henchline · deploy] You were started by another agent.", top, "  │ ❯ Build anything", bottom]
-        here = threading.current_thread()
-        screens = iter(["\n".join(stuck), "\n".join(sent)])
-        pressed = []
-        with mock.patch.object(tmux, "out", side_effect=lambda *a: next(screens) if threading.current_thread() is here else ""), \
-                mock.patch.object(tmux, "tmux", side_effect=lambda *a: pressed.append(a) if threading.current_thread() is here else None):
-            self.assertTrue(tmux.submit_pending(Tab("tmux", "%7"), "[henchline · deploy]", pause=0))
+        submitted, pressed = self.submit(stuck, sent)
+        self.assertTrue(submitted)
         self.assertEqual(pressed, [("send-keys", "-t", "%7", "Enter")])
 
     def test_a_box_that_never_empties_is_a_failure(self):
-        from voice.desktop import tmux
-        with mock.patch.object(tmux, "out", return_value="\n".join(self.STUCK)), mock.patch.object(tmux, "tmux"):
-            self.assertFalse(tmux.submit_pending(Tab("tmux", "%7"), "[henchline · deploy]", tries=2, pause=0))
+        submitted, pressed = self.submit(self.STUCK, tries=2)
+        self.assertFalse(submitted)
+        self.assertEqual(pressed, [("send-keys", "-t", "%7", "Enter")] * 2)
 
     def test_the_echo_above_the_box_is_not_the_box(self):
-        from voice.desktop import tmux
-        with mock.patch.object(tmux, "out", return_value="\n".join(self.SENT)), \
-                mock.patch.object(tmux, "tmux") as keys:
-            self.assertTrue(tmux.submit_pending(Tab("tmux", "%7"), "[henchline · deploy]", pause=0))
-        keys.assert_not_called()
+        submitted, pressed = self.submit(self.SENT)
+        self.assertTrue(submitted)
+        self.assertEqual(pressed, [])
 
     def test_a_paste_placeholder_is_still_pending(self):
-        from voice.desktop import tmux
         pasted = ["● earlier", self.RULE, "❯ [Pasted text #1 +3 lines]", self.RULE, "  ⏵⏵ auto mode on"]
-        screens = iter(["\n".join(pasted), "\n".join(self.SENT)])
-        with mock.patch.object(tmux, "out", side_effect=lambda *a: next(screens)), \
-                mock.patch.object(tmux, "tmux") as keys:
-            self.assertTrue(tmux.submit_pending(Tab("tmux", "%7"), "[henchline · deploy]", pause=0))
-        keys.assert_called_once()
+        submitted, pressed = self.submit(pasted, self.SENT)
+        self.assertTrue(submitted)
+        self.assertEqual(pressed, [("send-keys", "-t", "%7", "Enter")])
 
     def test_a_dialog_on_screen_gets_no_enter(self):
-        from voice.desktop import tmux
         dialog = [*self.STUCK[:-1], "Do you want to proceed?", "❯ 1. Yes", "  2. No", self.RULE]
-        with mock.patch.object(tmux, "out", return_value="\n".join(dialog)), \
-                mock.patch.object(tmux, "tmux") as keys:
-            # Unknown, not failed: the pane is left for the user instead of being ended
-            self.assertTrue(tmux.submit_pending(Tab("tmux", "%7"), "[henchline · deploy]", pause=0))
-        keys.assert_not_called()
+        submitted, pressed = self.submit(dialog)
+        # Unknown, not failed: the pane is left for the user instead of being ended
+        self.assertTrue(submitted)
+        self.assertEqual(pressed, [])
 
     def test_an_ask_that_says_do_you_want_is_still_submitted(self):
-        from voice.desktop import tmux
         stuck = ["● earlier", self.RULE, "❯ [henchline · deploy] You were started by another agent.", "",
                  "  Do you want to check the logs? Report what you find.", self.RULE, "  ⏵⏵ auto mode on"]
         sent = ["❯ [henchline · deploy] You were started by another agent.",
                 "  Do you want to check the logs? Report what you find.", "✻ Thinking…", self.RULE, "❯ ",
                 self.RULE, "  ⏵⏵ auto mode on"]
-        screens = iter(["\n".join(stuck), "\n".join(sent)])
-        with mock.patch.object(tmux, "out", side_effect=lambda *a: next(screens)), \
-                mock.patch.object(tmux, "tmux") as keys:
-            self.assertTrue(tmux.submit_pending(Tab("tmux", "%7"), "[henchline · deploy]", pause=0))
-        keys.assert_called_once()
+        submitted, pressed = self.submit(stuck, sent)
+        self.assertTrue(submitted)
+        self.assertEqual(pressed, [("send-keys", "-t", "%7", "Enter")])
 
     def test_a_box_far_from_the_bottom_is_not_the_box(self):
-        from voice.desktop import tmux
         far = [*self.STUCK, "one", "two", "three", "four"]
-        with mock.patch.object(tmux, "out", return_value="\n".join(far)), \
-                mock.patch.object(tmux, "tmux") as keys:
-            self.assertTrue(tmux.submit_pending(Tab("tmux", "%7"), "[henchline · deploy]", pause=0))
-        keys.assert_not_called()
+        submitted, pressed = self.submit(far)
+        self.assertTrue(submitted)
+        self.assertEqual(pressed, [])
 
     def test_only_a_codex_child_gets_no_extra_enter(self):
         folder = Path.home() / "workproj"

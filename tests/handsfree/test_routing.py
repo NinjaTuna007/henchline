@@ -363,11 +363,21 @@ class Placing(unittest.TestCase):
             gate.wait(2)
             return Tab("tmux", "%9")
 
+        ticks = {"n": 0}
+
+        def monotonic():
+            # The worker's 12 s pin wait ends on its first look: left spinning past this test, it would call the
+            # real tmux into the next tests' mocks (a stray list-panes failed one on a CI runner, 2026-12-13)
+            ticks["n"] += 1
+            return 0 if ticks["n"] < 2 else 100
+
         other = routing.Speaker("claude-" + self.CHAT, "claude", "henchline")
         with mock.patch("voice.resume.find_running", return_value=[]), \
                 mock.patch("voice.resume.folder_of", return_value=Path("/tmp/henchline-place")), \
                 mock.patch("voice.desktop.tmux.resume", side_effect=resume) as resumed, \
+                mock.patch("voice.desktop.tmux.pane_there", return_value=True), \
                 mock.patch.object(routing, "say"), \
+                mock.patch.object(routing.time, "monotonic", monotonic), \
                 mock.patch.object(routing.time, "sleep"), \
                 mock.patch.object(routing.Speaker, "pin", return_value=False), \
                 mock.patch.object(routing.Speaker, "save"), \
@@ -379,6 +389,7 @@ class Placing(unittest.TestCase):
             note = routing.place(self.speaker)
             gate.set()
             worker.join(3)
+            self.assertFalse(worker.is_alive())
         self.assertEqual(note, "That chat is still starting.")
         self.assertEqual(resumed.call_count, 1)
 
