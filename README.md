@@ -1,6 +1,6 @@
 <h1 align="center"><img src="docs/hero.svg" width="800" alt="Henchline: talk to all your AI henchmen. By voice, by phone, by text."></h1>
 
-<p align="center"><b>Henchline 3.0: Minionception.</b> Your henchmen now hire henchmen.</p>
+<p align="center"><b>Henchline 3.1: Dominion.</b> Your henchmen, on any network and every computer. There's a minion in it.</p>
 
 <p align="center"><img src="docs/panels/boss.png" width="900" alt="You're the boss. Your crew is Claude Code, Cursor and Codex, and now they run crews of their own."></p>
 
