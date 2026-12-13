@@ -13,16 +13,23 @@ fun neverSent(e: Throwable): Boolean =
     e is java.net.UnknownHostException || e is java.net.ConnectException || e is java.net.NoRouteToHostException ||
         e is javax.net.ssl.SSLHandshakeException
 
-/** A computer found at an address, before pairing: what the user checks against that computer's screen. */
-data class Candidate(val origin: HttpUrl, val descriptor: JSONObject) {
+/** A computer found at an address, before pairing: what the user checks against that computer's screen.
+ *  certificateVouched: an authority on the phone vouches for the certificate that answered there. When none does,
+ *  the fingerprint alone says whose computer this is, and the user is told so. */
+data class Candidate(val origin: HttpUrl, val descriptor: JSONObject, val certificateVouched: Boolean = true) {
     val hostId: String = descriptor.getString("host_id")
     val label: String = descriptor.getString("label")
     val hostKey: String = descriptor.getString("host_signing_key")
     val fingerprint: String = Canonical.fingerprint(Canonical.unb64url(hostKey))
+
+    /** The key of the certificate it says it serves itself, "" when it names none. */
+    val tlsKeySha256: String = descriptor.optString("tls_key_sha256")
 }
 
 /** Pairing with a computer by typing: its address, then (after comparing the fingerprint) the one-time code that
- *  `voice-call pair` shows there. Trust comes from that comparison: validated TLS alone pins nothing. */
+ *  `voice-call pair` shows there. Trust comes from that comparison: validated TLS alone pins nothing. A computer
+ *  whose certificate no authority on the phone vouches for is paired the same way when its description, signed by
+ *  the key being compared, names the key of the certificate that answered: that key is then pinned for it. */
 @androidx.annotation.RequiresApi(MultiHost.MIN_SDK)
 class Pairing(private val http: Http = OkHttpTransport) {
     /** "laptop.tailnet.ts.net" or a full https URL: the https origin, with a trailing slash. */
@@ -35,17 +42,33 @@ class Pairing(private val http: Http = OkHttpTransport) {
 
     fun lookUp(origin: HttpUrl): Candidate {
         val url = origin.newBuilder().addPathSegments(".well-known/henchline/v1/host").build()
-        val answer = try { http.send("GET", url, null, emptyMap()) } catch (e: Exception) {
+        var vouched = true
+        val answer = try {
+            try { http.send("GET", url, null, emptyMap()) } catch (e: javax.net.ssl.SSLException) {
+                // Its certificate isn't one the phone takes. The description is public: fetched from whoever
+                // answers, and it counts below only if it names the key that answered
+                vouched = false
+                http.send("GET", url, null, emptyMap(), TlsPin.Unchecked)
+            }
+        } catch (e: Exception) {
             throw PairingError("Couldn't reach ${origin.host}: ${e.message ?: e.javaClass.simpleName}")
         }
         if (answer.code != 200) throw PairingError("${origin.host} answered ${answer.code}: is Henchline's host API on there?")
         val descriptor = answer.json().optJSONObject("descriptor") ?: throw PairingError("No Henchline host at ${origin.host}.")
-        val candidate = try { Candidate(origin, descriptor) } catch (e: Exception) {
+        val candidate = try { Candidate(origin, descriptor, vouched) } catch (e: Exception) {
             throw PairingError("${origin.host} sent an unreadable description.")
         }
         check(descriptor, candidate.hostKey, origin, null)
+        if (!vouched && (candidate.tlsKeySha256.isEmpty() || candidate.tlsKeySha256 != answer.tlsKeySha256)) {
+            throw PairingError("No certificate authority on this phone vouches for ${origin.host}'s certificate, and " +
+                "the computer's own description doesn't name it either.")
+        }
         return candidate
     }
+
+    /** The claim, and everything after, is answered by a certificate the phone takes or by the key named. */
+    private fun pinOf(candidate: Candidate): TlsPin =
+        if (candidate.tlsKeySha256.isEmpty()) TlsPin.Paired else TlsPin.Key(candidate.tlsKeySha256)
 
     /** Claim the code with this phone's key for that host (made by keyFor only once the code is well formed);
      *  returns the paired host to save. */
@@ -58,7 +81,7 @@ class Pairing(private val http: Http = OkHttpTransport) {
         val body = JSONObject().put("nonce", code).put("algorithm", key.algorithm).put("public_key", key.publicKey)
             .put("proof", Canonical.b64url(proof)).put("label", phoneLabel).toString().toByteArray()
         val url = candidate.origin.newBuilder().addPathSegments("api/v1/pairing/claim").build()
-        val answer = try { http.send("POST", url, body, emptyMap()) } catch (e: Exception) {
+        val answer = try { http.send("POST", url, body, emptyMap(), pinOf(candidate)) } catch (e: Exception) {
             val sent = !neverSent(e)
             throw PairingError("Couldn't reach ${candidate.origin.host}: ${e.message ?: e.javaClass.simpleName}" +
                 (if (sent) MAYBE_PAIRED else ""), sent)
@@ -77,12 +100,15 @@ class Pairing(private val http: Http = OkHttpTransport) {
             deviceId != deviceId.lowercase()) throw PairingError("The computer's answer doesn't match it." + MAYBE_PAIRED, true)
         try {
             check(descriptor, candidate.hostKey, candidate.origin, candidate.hostId)
+            if (descriptor.optString("tls_key_sha256") != candidate.tlsKeySha256) {
+                throw PairingError("The computer's answer names another certificate than its description did.")
+            }
         } catch (e: PairingError) {
             throw PairingError((e.message ?: "") + MAYBE_PAIRED, true)
         }
         return Host(candidate.hostId, descriptor.getString("label"), descriptor.getString("base_url"),
             descriptor.getString("tls_authority"), candidate.hostKey, deviceId, descriptor.toString(),
-            System.currentTimeMillis())
+            System.currentTimeMillis(), tlsKeySha256 = candidate.tlsKeySha256)
     }
 
     companion object {
@@ -94,8 +120,8 @@ class Pairing(private val http: Http = OkHttpTransport) {
     private fun check(descriptor: JSONObject, key: String, origin: HttpUrl, hostId: String?) {
         if (descriptor.optString("schema") != "henchline.host/v1") throw PairingError("Not a Henchline host description.")
         if (!HostDescriptor.verify(descriptor, key)) throw PairingError("The computer's description isn't signed by its key.")
-        val authority = if (origin.port == 443) origin.host else "${origin.host}:${origin.port}"
-        if (descriptor.optString("base_url") != origin.toString() || descriptor.optString("tls_authority") != authority.lowercase()) {
+        val authority = tlsAuthority(origin.host, origin.port)
+        if (descriptor.optString("base_url") != origin.toString() || descriptor.optString("tls_authority") != authority) {
             throw PairingError("That computer says it lives at ${descriptor.optString("base_url")}, not ${origin}.")
         }
         if (hostId != null && descriptor.optString("host_id") != hostId) throw PairingError("Another computer answered.")

@@ -45,7 +45,7 @@ class HostOutboxTest {
     inner class Computer(val hostId: String, val script: (String) -> HttpAnswer) : Http {
         val messages = ArrayList<Triple<String, String, String>>()  // request id, body, signature header present
         val acks = ArrayList<String>()
-        override fun send(method: String, url: HttpUrl, body: ByteArray?, headers: Map<String, String>): HttpAnswer {
+        override fun send(method: String, url: HttpUrl, body: ByteArray?, headers: Map<String, String>, pin: TlsPin): HttpAnswer {
             if (url.encodedPath.endsWith("/ack")) { acks += url.pathSegments[3]; return HttpAnswer(200, """{"host_id":"$hostId"}""") }
             val sent = JSONObject(String(body!!))
             messages += Triple(headers.getValue("X-Henchline-Request-Id"), String(body), headers["X-Henchline-Signature"] ?: "")
@@ -196,7 +196,7 @@ class HostOutboxTest {
     @Test fun anAnswerForAnotherMessageIsNotTakenAsDelivery() {
         val store = Memory()
         val computer = object : Http {
-            override fun send(method: String, url: HttpUrl, body: ByteArray?, headers: Map<String, String>) =
+            override fun send(method: String, url: HttpUrl, body: ByteArray?, headers: Map<String, String>, pin: TlsPin) =
                 if (url.encodedPath.endsWith("/ack")) HttpAnswer(200, "{}")
                 else HttpAnswer(201, JSONObject().put("host_id", a).put("session_id", "c").put("client_message_id", "other").toString())
         }
@@ -207,7 +207,7 @@ class HostOutboxTest {
 
     @Test fun readReceiptsNameTheChatAndItsEvents() {
         var sent: Pair<HttpUrl, JSONObject>? = null
-        val chat = HostChat(HostClient(host(a), key, { _, url, body, _ ->
+        val chat = HostChat(HostClient(host(a), key, { _, url, body, _, _ ->
             sent = url to JSONObject(String(body!!))
             HttpAnswer(200, """{"host_id":"$a","marked":["e1"],"unknown":["m1"]}""") }), a)
         assertEquals(listOf("e1"), chat.receipt("a/b", listOf("e1", "m1")))
@@ -224,7 +224,7 @@ class HostOutboxTest {
     }
 
     @Test fun agentTextsComeWithTheChatsEvents() {
-        val chat = HostChat(HostClient(host(a), key, { _, _, _, _ -> HttpAnswer(200, """{"host_id":"$a","events":[
+        val chat = HostChat(HostClient(host(a), key, { _, _, _, _, _ -> HttpAnswer(200, """{"host_id":"$a","events":[
             {"host_id":"$a","session_id":"c1","event_id":"t1","kind":"agent_text","agent":"claude","text":"Done."},
             {"host_id":"$a","session_id":"c1","event_id":"m1","kind":"message","state":"delivered"}],"next_cursor":null}""") }), a)
         assertEquals(listOf("agent_text", "message"), chat.events("c1").first.map { it.getString("kind") })
@@ -234,7 +234,7 @@ class HostOutboxTest {
         val pages = ArrayDeque(listOf(
             """{"host_id":"$a","chats":[{"host_id":"$a","session_id":"c1","name":"One"}],"next_cursor":"1"}""",
             """{"host_id":"$a","chats":[{"host_id":"$a","session_id":"c2","name":"Two","current":true}],"next_cursor":null}"""))
-        val chat = HostChat(HostClient(host(a), key, { _, url, _, _ ->
+        val chat = HostChat(HostClient(host(a), key, { _, url, _, _, _ ->
             if (url.encodedPath.endsWith("/events")) HttpAnswer(200, """{"host_id":"$a","events":[
                 {"host_id":"$a","session_id":"c1","event_id":"e1"},{"host_id":"$b","session_id":"c1","event_id":"x"},
                 {"host_id":"$a","session_id":"c2","event_id":"y"}],"next_cursor":null}""")

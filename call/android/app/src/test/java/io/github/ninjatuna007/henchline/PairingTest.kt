@@ -46,7 +46,7 @@ class PairingTest {
         var claims = 0
         var lastClaim: JSONObject? = null
         val sent = mutableListOf<Triple<String, HttpUrl, Map<String, String>>>()
-        override fun send(method: String, url: HttpUrl, body: ByteArray?, headers: Map<String, String>): HttpAnswer {
+        override fun send(method: String, url: HttpUrl, body: ByteArray?, headers: Map<String, String>, pin: TlsPin): HttpAnswer {
             sent += Triple(method, url, headers)
             if (url.encodedPath == "/.well-known/henchline/v1/host") return HttpAnswer(200, JSONObject().put("descriptor", served).toString())
             if (url.encodedPath == "/api/v1/pairing/claim") {
@@ -171,23 +171,23 @@ class PairingTest {
     }
 
     @Test fun anAnswerNamingAnotherHostIsAnError() {
-        val client = HostClient(host(), phoneKey(), { _, _, _, _ -> HttpAnswer(200, """{"host_id":"00000000-0000-4000-8000-000000000002"}""") })
+        val client = HostClient(host(), phoneKey(), { _, _, _, _, _ -> HttpAnswer(200, """{"host_id":"00000000-0000-4000-8000-000000000002"}""") })
         try { client.call("GET", listOf("api", "v1", "capabilities")); fail() } catch (expected: java.io.IOException) {}
     }
 
     @Test fun revocationIsDoneWhenTheHostSaysSoOrAlreadyHad() {
-        assertTrue(HostClient(host(), phoneKey(), { _, _, _, _ -> HttpAnswer(200, """{"host_id":"$hostId","revoked":true}""") }).revokeSelf())
-        assertTrue(HostClient(host(), phoneKey(), { _, _, _, _ -> HttpAnswer(403, """{"error":{"code":"device_revoked"}}""") }).revokeSelf())
-        assertTrue(HostClient(host(), phoneKey(), { _, _, _, _ ->
+        assertTrue(HostClient(host(), phoneKey(), { _, _, _, _, _ -> HttpAnswer(200, """{"host_id":"$hostId","revoked":true}""") }).revokeSelf())
+        assertTrue(HostClient(host(), phoneKey(), { _, _, _, _, _ -> HttpAnswer(403, """{"error":{"code":"device_revoked"}}""") }).revokeSelf())
+        assertTrue(HostClient(host(), phoneKey(), { _, _, _, _, _ ->
             HttpAnswer(401, """{"error":{"code":"bad_signature","reason":"unknown_device"}}""") }).revokeSelf())
-        assertFalse(HostClient(host(), phoneKey(), { _, _, _, _ ->
+        assertFalse(HostClient(host(), phoneKey(), { _, _, _, _, _ ->
             HttpAnswer(401, """{"error":{"code":"bad_signature","message":"request signature did not verify"}}""") }).revokeSelf())
-        assertFalse(HostClient(host(), phoneKey(), { _, _, _, _ -> throw java.io.IOException("offline") }).revokeSelf())
-        assertFalse(HostClient(host(), phoneKey(), { _, _, _, _ -> HttpAnswer(503, "") }).revokeSelf())
+        assertFalse(HostClient(host(), phoneKey(), { _, _, _, _, _ -> throw java.io.IOException("offline") }).revokeSelf())
+        assertFalse(HostClient(host(), phoneKey(), { _, _, _, _, _ -> HttpAnswer(503, "") }).revokeSelf())
     }
 
     @Test fun aSkewedClockIsNamedWithItsSize() {
-        val client = HostClient(host(), phoneKey(), { _, _, _, _ ->
+        val client = HostClient(host(), phoneKey(), { _, _, _, _, _ ->
             HttpAnswer(401, """{"error":{"code":"timestamp_out_of_window","server_time":1795000300}}""") }, clock = { 1795000000 })
         try { client.call("GET", listOf("api", "v1", "chats")); fail() } catch (e: ClockSkew) {
             assertEquals(300, e.seconds); assertTrue(e.message!!.contains("300 s behind Host A"))
@@ -197,7 +197,7 @@ class PairingTest {
     private fun withDescriptor(d: JSONObject) = host().copy(descriptor = d.toString())
 
     @Test fun capabilitiesComeOnlyFromTheVerifiedDescriptor() {
-        val client = HostClient(withDescriptor(descriptor()), phoneKey(), { _, _, _, _ -> fail(); HttpAnswer(0, "") })
+        val client = HostClient(withDescriptor(descriptor()), phoneKey(), { _, _, _, _, _ -> fail(); HttpAnswer(0, "") })
         assertTrue(client.offers("chat"))
         assertFalse(client.offers("calls"))
         assertFalse(client.offers("teleport"))
@@ -206,7 +206,7 @@ class PairingTest {
     }
 
     private fun refreshed(served: JSONObject, stored: JSONObject = descriptor()): Host =
-        HostClient(withDescriptor(stored), phoneKey(), { _, _, _, _ ->
+        HostClient(withDescriptor(stored), phoneKey(), { _, _, _, _, _ ->
             HttpAnswer(200, JSONObject().put("host_id", hostId).put("descriptor", served).toString()) }).refresh()
 
     private fun reseq(seq: Int, label: String = "Host A", base: String = origin): JSONObject {

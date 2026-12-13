@@ -16,9 +16,31 @@ from call.host_config import (DEFAULT_CONFIG, HostConfig, Tls, initialize, liste
                               serve_target)
 from call import tailscale
 from call.host_store import PAIRING_LIFETIME, HostStore
-from voice.state import CALL_PORT
+from voice.state import CALL_PORT, CALL_TLS
 
 INIT_CAPABILITIES = {"chat": True, "legacy_routes": True}  # what a host.json made by `init` offers paired phones
+
+
+def served_certificate(config: HostConfig) -> Path | None:
+    """The certificate this computer's call server serves itself, by host.json: with tls own, its cert, else the
+    one install.sh call made. None with tls tailscale or proxy: `tailscale serve` or the user's proxy does https
+    there, with a certificate this computer doesn't hold."""
+    if config.tls is not Tls.OWN:
+        return None
+    return config.cert or CALL_TLS / "cert.pem"
+
+
+def tls_key_sha256(certificate: Path) -> str:
+    """Hex SHA-256 of a certificate's public key (its SubjectPublicKeyInfo, DER), the first certificate of the file:
+    the one a server presents. What a phone pins: a renewed certificate with the same key still matches."""
+    from cryptography import x509
+    from cryptography.hazmat.primitives import serialization
+    try:
+        leaf = x509.load_pem_x509_certificate(certificate.read_bytes())
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"{certificate} can't be read as a certificate ({exc})") from None
+    key = leaf.public_key().public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+    return hashlib.sha256(key).hexdigest()
 
 
 class HostSigner:
@@ -68,7 +90,10 @@ class HostSigner:
 
     def descriptor(self, config: HostConfig, capabilities: dict[str, bool] | None = None, *,
                    seq: int | None = None, updated_at: str | None = None) -> dict:
-        """The signed descriptor; capabilities narrows what config enables to what is actually served."""
+        """The signed descriptor; capabilities narrows what config enables to what is actually served. With a
+        certificate of its own (served_certificate) it names that certificate's key, tls_key_sha256: signed by
+        this computer's key, which a phone has compared at pairing, it lets the phone take exactly that
+        certificate with no authority behind it. ValueError when that certificate can't be read."""
         descriptor = {
             "schema": "henchline.host/v1",
             "host_id": config.host_id,
@@ -83,6 +108,8 @@ class HostSigner:
             "min_app_version": config.min_app_version,
             "capabilities": config.capabilities if capabilities is None else capabilities,
         }
+        if (certificate := served_certificate(config)) is not None:
+            descriptor["tls_key_sha256"] = tls_key_sha256(certificate)
         descriptor["signature"] = b64url(self.sign(canonical_json(descriptor)))
         return descriptor
 
@@ -92,8 +119,8 @@ WITHOUT_TAILSCALE_HINT = (
     "  voice-call init --base-url https://this.computer.example/ --tls proxy"
     "   (plain http on 127.0.0.1:%d; your proxy does https)\n"
     "  voice-call init --base-url https://this.computer.example:%d/ --tls own --listen 0.0.0.0:%d"
-    "   (its own certificate: a real one as cert and key in host.json; the self-signed one install.sh call makes "
-    "serves a browser, not the app)" % (CALL_PORT, CALL_PORT, CALL_PORT))
+    "   (its own certificate: cert and key in host.json, else the self-signed one install.sh call makes; a paired "
+    "phone takes it by its key)" % (CALL_PORT, CALL_PORT, CALL_PORT))
 
 
 def init_main(argv: list[str]) -> int:

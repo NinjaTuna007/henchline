@@ -53,6 +53,9 @@ android {
     // The laptop's own signature vectors, read in place: the phone's tests can never drift from the server's
     sourceSets["test"].resources.srcDir("../../../tests/fixtures")
     sourceSets["androidTest"].assets.srcDir("../../../tests/fixtures")  // the same vectors, on the phone itself
+    // Tests that run on the laptop's TLS and on the phone's alike
+    sourceSets["test"].java.srcDir("src/sharedTest/java")
+    sourceSets["androidTest"].java.srcDir("src/sharedTest/java")
 }
 
 // sherpa-onnx (onnxruntime linked in) for talkback spoken on the phone (PhoneVoice): its release AAR, fetched once
@@ -85,6 +88,9 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")  // the real org.json on the JVM (Android's is a stub in unit tests)
     testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")  // a computer to open the call socket to
+    testImplementation("com.squareup.okhttp3:okhttp-tls:4.12.0")  // certificates for that computer to serve
     androidTestImplementation("androidx.test.ext:junit:1.2.1")  // connectedDebugAndroidTest: the vectors on a phone
     androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
+    androidTestImplementation("com.squareup.okhttp3:okhttp-tls:4.12.0")
 }

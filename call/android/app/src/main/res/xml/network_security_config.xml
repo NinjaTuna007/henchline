@@ -1,7 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- The computers' certificates: the system's authorities, and the ones the user installed on this phone (Settings,
      Security, Install a certificate, CA certificate), so a computer behind a proxy with a certificate from the user's
-     own authority is reached like one behind tailscale serve. Never a self-signed server certificate on its own. -->
+     own authority is reached like one behind tailscale serve. A computer's own self-signed certificate is not
+     taken through this file: the app takes exactly the key that computer's signed description names, once paired
+     (PinnedTrust). -->
 <network-security-config>
     <base-config>
         <trust-anchors>

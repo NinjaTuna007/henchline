@@ -16,9 +16,6 @@ import java.util.concurrent.TimeUnit
  * power save, the VPN app throttled) lost the line every 10-60 s, and talkback with it (2026-11-21 19:12-19:18:
  * 13 drops). 15 s rides out those stalls; a line that is really dead still goes within 15-30 s and is redialled.
  */
-fun callSocketClient(signer: Interceptor): OkHttpClient = OkHttpClient.Builder()
-    .pingInterval(15, TimeUnit.SECONDS)
-    .addInterceptor(signer)
-    .followRedirects(false)
-    .followSslRedirects(false)
-    .build()
+fun callSocketClient(signer: Interceptor, trust: PinnedTrust = PinnedTrust.paired): OkHttpClient = computerClient(trust) {
+    pingInterval(15, TimeUnit.SECONDS).addInterceptor(signer).followRedirects(false).followSslRedirects(false)
+}

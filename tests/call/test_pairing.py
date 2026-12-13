@@ -68,6 +68,43 @@ class Signer(unittest.TestCase):
         self.assertNotEqual(narrowed["updated_at"], "2026-11-21T12:00:00Z")
         self.assertEqual(signer.published(config, store)["descriptor_seq"], 5)  # back again is a change too
 
+    def test_a_computer_serving_its_own_certificate_names_that_certificates_key(self):
+        vector = json.loads((hostkit.FIXTURES / "tls-key-pin.json").read_text())
+        cert = self.folder / "cert.pem"
+        cert.write_text(vector["certificate_pem"])
+        (self.folder / "key.pem").write_text("not read for this")
+        config = hostkit.config(self.folder, tls="own", listen="127.0.0.1:8790", cert=str(cert),
+                                key=str(self.folder / "key.pem"))
+        self.assertEqual(pair.served_certificate(config), cert)
+        signer = pair.HostSigner.load_or_create(config.key_file)
+        descriptor = signer.descriptor(config)
+        self.assertEqual(descriptor["tls_key_sha256"], vector["tls_key_sha256"])  # as openssl computes it
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+        signature = canonical.unb64url(descriptor.pop("signature"))
+        host_key = Ed25519PublicKey.from_public_bytes(signer.public_bytes())
+        host_key.verify(signature, canonical.canonical_json(descriptor))
+
+    def test_a_computer_behind_tailscale_or_a_proxy_names_no_certificate(self):
+        for tls in ("tailscale", "proxy"):
+            config = hostkit.config(self.folder, tls=tls)
+            self.assertIsNone(pair.served_certificate(config))
+            signer = pair.HostSigner.load_or_create(config.key_file)
+            self.assertNotIn("tls_key_sha256", signer.descriptor(config))
+
+    def test_the_certificate_install_made_is_the_one_named_when_host_json_gives_none(self):
+        config = hostkit.config(self.folder, tls="own", listen="127.0.0.1:8790")
+        self.assertEqual(pair.served_certificate(config), pair.CALL_TLS / "cert.pem")
+
+    def test_a_certificate_that_cant_be_read_makes_no_description(self):
+        cert = self.folder / "cert.pem"
+        cert.write_text("not a certificate")
+        (self.folder / "key.pem").write_text("x")
+        config = hostkit.config(self.folder, tls="own", listen="127.0.0.1:8790", cert=str(cert),
+                                key=str(self.folder / "key.pem"))
+        signer = pair.HostSigner.load_or_create(config.key_file)
+        with self.assertRaisesRegex(ValueError, "can't be read as a certificate"):
+            signer.descriptor(config)
+
     def test_the_descriptor_holds_no_secret(self):
         config = hostkit.config(self.folder)
         signer = pair.HostSigner.load_or_create(config.key_file)

@@ -3887,6 +3887,19 @@ def _endpoint(args: argparse.Namespace, config: HostConfig | None) -> Endpoint:
     return Endpoint(Tls.OWN, host, port, cert, key)
 
 
+def certificate_mismatch(told: Path | None, where: Endpoint) -> str | None:
+    """What to say at start-up when this run's https is not the one host.json's description tells the phones
+    about. told: the certificate the description names (pair.served_certificate), None when it names none.
+    None when they agree."""
+    if told is not None and where.tls is not Tls.OWN:
+        return ("host.json says tls own, so the description names its certificate, and this run serves none: a "
+                "paired phone gets in only where an authority on the phone vouches for the address")
+    if told is None and where.tls is Tls.OWN:
+        return ("this run serves its own certificate, which the description doesn't name (host.json doesn't say "
+                "tls own): a paired phone takes it only if an authority on the phone vouches for it")
+    return None
+
+
 def backup_main(argv: list[str]) -> int:
     """`voice-call backup --output FILE`: a consistent private copy of the host database, as the multi-host
     preflight takes before changing anything. Prints a JSON line: path, sha256, bytes."""
@@ -3964,7 +3977,10 @@ def mount_api_v1(app: web.Application, config: HostConfig, heartbeats: bool = Fa
     if signed_only and not config.capabilities.get("legacy_routes"):
         return ('only paired phones get in (signed-only), which needs "legacy_routes": true in host.json\'s '
                 'capabilities; or "browser_page": true to let the call page\'s Origin in')
-    api = api_v1.setup(app, config, store, LocalHost(), signer)
+    try:
+        api = api_v1.setup(app, config, store, LocalHost(), signer)
+    except ValueError as exc:  # its own certificate can't be read, so its description can't name it
+        return str(exc)
     api_v1.guard_legacy(app, STREAMED)
     SIGNED_ORIGIN = config.base_url.rstrip("/")
     SIGNED_ONLY = signed_only
@@ -4007,7 +4023,7 @@ def main() -> int:
     parser.add_argument("--port", type=int, help=f"default {CALL_PORT}, or host.json's listen")
     parser.add_argument("--cert", type=Path, help="serve https with this certificate (and --key): a self-signed one "
                         "works when `tailscale serve` is not available, for a browser, which accepts it once (without "
-                        "host.json, or when it says browser_page); the app never does")
+                        "host.json, or when it says browser_page); the app takes the one host.json's tls own names")
     parser.add_argument("--key", type=Path)
     parser.add_argument("--host",
                         help="serve: behind `tailscale serve`, at https://<this machine's Tailscale name>/ with a real "
@@ -4044,6 +4060,15 @@ def main() -> int:
     args.signed_only = args.signed_only or (config is not None and not config.browser_page)
     try:
         where = endpoint(args, config)
+        if config is not None:
+            from call.pair import served_certificate
+            told = served_certificate(config)
+            if told is not None and where.cert is not None and where.cert.resolve() != told.resolve():
+                # The paired phones take the certificate host.json's description names, and no other
+                raise ValueError(f"--cert {where.cert} is not the certificate {args.config} tells the phones about "
+                                 f"({told}): put it there as \"cert\" and \"key\"")
+            if (mismatch := certificate_mismatch(told, where)) is not None:
+                print(mismatch, file=sys.stderr)
     except ValueError as exc:
         parser.error(str(exc))
     if in_call():  # another server has a call up: starting would repoint the proxy away from it

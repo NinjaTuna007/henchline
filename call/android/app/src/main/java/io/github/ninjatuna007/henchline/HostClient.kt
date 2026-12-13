@@ -1,5 +1,6 @@
 package io.github.ninjatuna007.henchline
 
+import okhttp3.ConnectionPool
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -9,8 +10,14 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import java.security.SecureRandom
+import java.security.cert.CertificateException
+import java.security.cert.X509Certificate
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import javax.net.ssl.HostnameVerifier
+import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLSocketFactory
+import javax.net.ssl.X509TrustManager
 
 /** The phone's clock is too far from the computer's for a signed request (the host allows 120 s either way). */
 class ClockSkew(val seconds: Long, label: String) : Exception(
@@ -23,30 +30,80 @@ class CapabilityMissing(val capability: String, label: String) : Exception("$lab
 /** The computer answered with a description it didn't sign with its pinned key, an older one, or another host's. */
 class DescriptorRefused(why: String) : Exception(why)
 
-data class HttpAnswer(val code: Int, val body: String) {
+/** tlsKeySha256: the key of the certificate that answered, said only for a TlsPin.Unchecked fetch (null otherwise). */
+data class HttpAnswer(val code: Int, val body: String, val tlsKeySha256: String? = null) {
     fun json(): JSONObject = try { JSONObject(body) } catch (e: Exception) { JSONObject() }
     val errorCode: String get() = json().optJSONObject("error")?.optString("code") ?: ""
 }
 
-/** How requests leave the phone; tests stand in a fake host. */
-fun interface Http {
-    fun send(method: String, url: HttpUrl, body: ByteArray?, headers: Map<String, String>): HttpAnswer
+/** Which certificate one request may be answered with, beyond the paired computers' pins (PinnedTrust.paired). */
+sealed interface TlsPin {
+    /** Nothing more: a certificate the phone's authorities vouch for, or a paired computer's pinned key. */
+    object Paired : TlsPin
+
+    /** Also exactly this key: a computer being paired, whose description named it, before it is kept. */
+    data class Key(val sha256: String) : TlsPin
+
+    /** Any certificate, to fetch a computer's description and nothing else: the answer says which key gave it
+     *  (HttpAnswer.tlsKeySha256), and the description must then name that key to count for anything. */
+    object Unchecked : TlsPin
 }
 
-/** HTTPS with the platform's certificate checks, and no redirects: a signed request goes exactly where it was
- *  signed for, or nowhere. */
-object OkHttpTransport : Http {
-    private val client = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
-        .connectTimeout(10, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS).build()
+/** How requests leave the phone; tests stand in a fake host. */
+fun interface Http {
+    /** pin: which certificate may answer. A stand-in that does no TLS of its own has none to check. */
+    fun send(method: String, url: HttpUrl, body: ByteArray?, headers: Map<String, String>, pin: TlsPin): HttpAnswer
 
-    override fun send(method: String, url: HttpUrl, body: ByteArray?, headers: Map<String, String>): HttpAnswer {
+    /** To a paired computer, or one an authority vouches for. */
+    fun send(method: String, url: HttpUrl, body: ByteArray?, headers: Map<String, String>): HttpAnswer =
+        send(method, url, body, headers, TlsPin.Paired)
+}
+
+/** HTTPS to a computer, and no redirects: a signed request goes exactly where it was signed for, or nowhere. */
+object OkHttpTransport : Http {
+    private val client = computerClient {
+        followRedirects(false).followSslRedirects(false).connectTimeout(10, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS)
+    }
+
+    /** Takes any certificate and notes the one presented: for one TlsPin.Unchecked fetch. (OkHttp's own record of
+     *  the handshake drops a certificate it can't trace to an authority.) */
+    private class Anyone : X509TrustManager {
+        @Volatile var presented: X509Certificate? = null
+        override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String) { presented = chain.firstOrNull() }
+        override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String) =
+            throw CertificateException("no client certificates")
+        override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+    }
+
+    /** A client for one request under a certificate rule of its own: on a connection nothing else will use. */
+    private fun once(factory: SSLSocketFactory, trust: X509TrustManager, names: HostnameVerifier): OkHttpClient =
+        client.newBuilder().sslSocketFactory(factory, trust).hostnameVerifier(names)
+            .connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS)).build()
+
+    override fun send(method: String, url: HttpUrl, body: ByteArray?, headers: Map<String, String>, pin: TlsPin): HttpAnswer {
         require(url.isHttps) { "a computer is only reached over https" }
         val request = Request.Builder().url(url).apply {
             headers.forEach { (k, v) -> header(k, v) }
             val payload = body?.toRequestBody("application/json".toMediaType())
             method(method, payload ?: if (method == "POST" || method == "PUT") ByteArray(0).toRequestBody() else null)
         }.build()
-        client.newCall(request).execute().use { return HttpAnswer(it.code, it.body?.string() ?: "") }
+        fun answer(through: OkHttpClient, presented: () -> X509Certificate? = { null }): HttpAnswer =
+            through.newCall(request).execute().use { HttpAnswer(it.code, it.body?.string() ?: "", presented()?.let(::tlsKeySha256)) }
+        return when (pin) {
+            TlsPin.Paired -> answer(client)
+            is TlsPin.Key -> {
+                val here = tlsAuthority(url.host, url.port)
+                val trust = PinnedTrust({ authority -> if (authority == here) setOf(pin.sha256) else emptySet() })
+                answer(once(trust.socketFactory, trust.trustManager, trust.hostnameVerifier))
+            }
+            TlsPin.Unchecked -> {
+                // Nothing of the phone's goes to whoever answers: a plain fetch
+                require(method == "GET" && body == null && headers.isEmpty()) { "only a description is fetched unchecked" }
+                val anyone = Anyone()
+                val factory = SSLContext.getInstance("TLS").apply { init(null, arrayOf(anyone), null) }.socketFactory
+                answer(once(factory, anyone) { _, _ -> true }) { anyone.presented }
+            }
+        }
     }
 }
 
@@ -109,9 +166,29 @@ class HostClient(
      *  and never an older sequence. A new address in it is accepted (it is signed by the pinned key). Returns the
      *  host to save. */
     fun refresh(): Host {
-        val answer = call("GET", listOf("api", "v1", "capabilities"))
+        val answer = try { call("GET", listOf("api", "v1", "capabilities")) } catch (e: javax.net.ssl.SSLException) {
+            return refreshOverNewCertificate() ?: throw e
+        }
         if (answer.code != 200) throw java.io.IOException("${host.label} answered ${answer.code} ${answer.errorCode}")
-        val descriptor = answer.json().optJSONObject("descriptor") ?: throw DescriptorRefused("No description in the answer.")
+        return accepted(answer.json().optJSONObject("descriptor") ?: throw DescriptorRefused("No description in the answer."))
+    }
+
+    /** The computer now answers with a certificate this phone doesn't take (a new self-signed one: the one kept is
+     *  pinned by its key). Its description is then fetched from whoever answers, with nothing of the phone's sent,
+     *  and counts exactly when it passes the usual checks (signed by the pinned host key, this host, no older) and
+     *  names the very key that answered: the computer's own word for its new certificate. null when it doesn't
+     *  name it; DescriptorRefused when it isn't the computer's. */
+    private fun refreshOverNewCertificate(): Host? {
+        val url = host.baseUrl.toHttpUrl().newBuilder().addPathSegments(".well-known/henchline/v1/host").build()
+        val answer = http.send("GET", url, null, emptyMap(), TlsPin.Unchecked)
+        val descriptor = answer.json().optJSONObject("descriptor") ?: return null
+        val named = descriptor.optString("tls_key_sha256")
+        if (answer.code != 200 || named.isEmpty() || named != answer.tlsKeySha256) return null
+        return accepted(descriptor)
+    }
+
+    /** A description the computer sent, checked: the host to save. */
+    private fun accepted(descriptor: JSONObject): Host {
         if (!HostDescriptor.verify(descriptor, host.hostKey)) throw DescriptorRefused("${host.label}'s description isn't signed by its pinned key.")
         if (descriptor.optString("host_id") != host.hostId) throw DescriptorRefused("Another computer's description came back.")
         val stored = try { JSONObject(host.descriptor) } catch (e: Exception) { JSONObject() }
@@ -123,16 +200,15 @@ class HostClient(
         }
         val (baseUrl, authority) = origin(descriptor.optString("base_url"), descriptor.optString("tls_authority"))
         return host.copy(label = descriptor.optString("label", host.label), baseUrl = baseUrl, tlsAuthority = authority,
-            descriptor = descriptor.toString())
+            descriptor = descriptor.toString(), tlsKeySha256 = descriptor.optString("tls_key_sha256"))
     }
 
     /** A signed address is still checked as pairing checks a typed one: a bare https origin whose authority is
      *  exactly the tls_authority beside it. */
     private fun origin(baseUrl: String, tlsAuthority: String): Pair<String, String> {
         val url = baseUrl.toHttpUrlOrNull() ?: throw DescriptorRefused("${host.label} sent an unreadable address.")
-        val authority = if (url.port == 443) url.host else "${url.host}:${url.port}"
         if (!url.isHttps || url.toString() != baseUrl || url.encodedPath != "/" || url.query != null ||
-            url.username.isNotEmpty() || url.password.isNotEmpty() || tlsAuthority != authority.lowercase()) {
+            url.username.isNotEmpty() || url.password.isNotEmpty() || tlsAuthority != tlsAuthority(url.host, url.port)) {
             throw DescriptorRefused("${host.label} sent an address that isn't a bare https origin matching its authority.")
         }
         return baseUrl to tlsAuthority

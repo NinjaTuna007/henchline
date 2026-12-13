@@ -85,7 +85,9 @@ class HostsSheet(private val activity: Activity, private val onChanged: () -> Un
         }
         AlertDialog.Builder(activity)
             .setTitle(candidate.label)
-            .setMessage("Check that the computer shows this same fingerprint. If it doesn't, cancel: something else is answering at that address.")
+            .setMessage("Check that the computer shows this same fingerprint. If it doesn't, cancel: something else is answering " +
+                "at that address." + if (candidate.certificateVouched) "" else "\n\nNo certificate authority on this phone " +
+                "vouches for this address: the fingerprint is the only thing that says this is your computer.")
             .setView(padded(fingerprint, code))
             .setPositiveButton("It matches: pair") { _, _ ->
                 val typed = code.text.toString()

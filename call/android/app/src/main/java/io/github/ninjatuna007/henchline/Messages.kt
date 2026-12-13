@@ -129,8 +129,8 @@ object Messages {
         Sent("Not sent: ${e.message ?: "${HostPush.computerName(context)} couldn't be reached"}", false, offline = true)
     }
 
-    private val QUICK = okhttp3.OkHttpClient.Builder().callTimeout(8, java.util.concurrent.TimeUnit.SECONDS).addNetworkInterceptor(LegacySigner).build()
-    private val PATIENT = okhttp3.OkHttpClient.Builder().callTimeout(30, java.util.concurrent.TimeUnit.SECONDS).addNetworkInterceptor(LegacySigner).build()
+    private val QUICK = computerClient { callTimeout(8, java.util.concurrent.TimeUnit.SECONDS).addNetworkInterceptor(LegacySigner) }
+    private val PATIENT = computerClient { callTimeout(30, java.util.concurrent.TimeUnit.SECONDS).addNetworkInterceptor(LegacySigner) }
 
     /** How far an agent's texts got, told to the laptop (`handsfree text-status`): "delivered" when on the phone,
      *  "read" when you opened that chat or replied. Best effort: off the network it is just not told. */

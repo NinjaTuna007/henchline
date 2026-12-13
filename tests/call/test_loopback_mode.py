@@ -154,10 +154,49 @@ class FromHostJson(unittest.TestCase):
         started, _, code, _ = start(*self.host(tls="proxy", listen="[::1]:8795"))
         self.assertEqual((code, started["host"], started["port"]), (0, "::1", 8795))
 
-    def test_an_own_certificate_host_never_runs_tailscale(self):
+    def own_certificate(self) -> tuple[Path, Path]:
+        """A real certificate (the shared test one) and a stand-in for its key, in this test's folder."""
+        import json
+        from tests.call import hostkit
+        cert, key = self.folder / "c.pem", self.folder / "k.pem"
+        cert.write_text(json.loads((hostkit.FIXTURES / "tls-key-pin.json").read_text())["certificate_pem"])
+        key.write_text("x")
+        return cert, key
+
+    def test_a_run_whose_https_the_description_doesnt_describe_says_so(self):
+        cert, key = self.own_certificate()
+        own = self.host(tls="own", listen="127.0.0.1:8790", cert=str(cert), key=str(key))
+        with mock.patch.object(server.ssl, "create_default_context"):  # the key file here is a stand-in
+            *_, said = start(*own)
+            self.assertNotIn("vouches", said)  # serving what it names: nothing to say
+            *_, said = start(*own, "--behind-proxy")
+            self.assertIn("this run serves none", said)
+            *_, said = start(*self.host(), "--cert", str(cert), "--key", str(key))
+            self.assertIn("which the description doesn't name", said)
+            *_, said = start(*self.host())
+            self.assertNotIn("vouches", said)  # behind tailscale serve: no certificate of its own, none named
+
+    def test_a_certificate_on_the_command_line_other_than_host_jsons_is_refused(self):
+        # The paired phones take the certificate the description names: serving another would lock them out
+        cert, key = self.own_certificate()
+        other = self.folder / "other.pem"
+        other.write_text(cert.read_text())
+        config, *rest = self.host(tls="own", listen="192.168.1.9:8790", cert=str(cert), key=str(key))
+        _, _, code, said = start(config, *rest, "--cert", str(other), "--key", str(key))
+        self.assertNotEqual(code, 0)
+        self.assertIn("is not the certificate", said)
+
+    def test_a_host_whose_own_certificate_cant_be_read_doesnt_start(self):
         cert, key = self.folder / "c.pem", self.folder / "k.pem"
         cert.write_text("x")
         key.write_text("x")
+        with mock.patch.object(server.ssl, "create_default_context"):
+            _, _, code, said = start(*self.host(tls="own", listen="192.168.1.9:8790", cert=str(cert), key=str(key)))
+        self.assertEqual(code, 1)
+        self.assertIn("can't be read as a certificate", said)
+
+    def test_an_own_certificate_host_never_runs_tailscale(self):
+        cert, key = self.own_certificate()
         with mock.patch.object(server.ssl, "create_default_context") as context:
             started, tailscale, code, _ = start(*self.host(tls="own", listen="192.168.1.9:8790",
                                                                 cert=str(cert), key=str(key)))

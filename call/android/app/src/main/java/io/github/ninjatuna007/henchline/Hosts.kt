@@ -7,7 +7,10 @@ import java.io.File
 
 /** One computer this phone is paired with. Its signing key is pinned from the pairing (and the fingerprint the
  *  user compared); the descriptor is the last one it signed. revocationPending: the user removed it while it
- *  was unreachable, so this phone is still authorized there and keeps its key until the host acknowledges. */
+ *  was unreachable, so this phone is still authorized there and keeps its key until the host acknowledges.
+ *  tlsKeySha256: the key of the certificate it serves itself, as its description names it (tls_key_sha256), ""
+ *  when it names none (behind Tailscale or a proxy): connections to it take that key too (PinnedTrust), beside any
+ *  certificate an authority on the phone vouches for under its name, which a pin doesn't shut out. */
 data class Host(
     val hostId: String,
     val label: String,
@@ -18,17 +21,19 @@ data class Host(
     val descriptor: String,
     val pairedAt: Long,
     val revocationPending: Boolean = false,
+    val tlsKeySha256: String = "",
 ) {
     val fingerprint: String get() = Canonical.fingerprint(Canonical.unb64url(hostKey))
 
     fun toJson(): JSONObject = JSONObject().put("host_id", hostId).put("label", label).put("base_url", baseUrl)
         .put("tls_authority", tlsAuthority).put("host_key", hostKey).put("device_id", deviceId)
         .put("descriptor", descriptor).put("paired_at", pairedAt).put("revocation_pending", revocationPending)
+        .put("tls_key_sha256", tlsKeySha256)
 
     companion object {
         fun fromJson(o: JSONObject) = Host(o.getString("host_id"), o.getString("label"), o.getString("base_url"),
             o.getString("tls_authority"), o.getString("host_key"), o.getString("device_id"), o.getString("descriptor"),
-            o.getLong("paired_at"), o.optBoolean("revocation_pending"))
+            o.getLong("paired_at"), o.optBoolean("revocation_pending"), o.optString("tls_key_sha256"))
     }
 }
 

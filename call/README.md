@@ -25,10 +25,17 @@ https is done, and `voice-call init` writes it once (`./install.sh call` runs it
   `voice-call init --base-url https://this.computer.example/ --tls proxy`.
 - `"tls": "own"`: its own certificate (`cert` and `key` in host.json, else the self-signed one `./install.sh call`
   made in `~/.local/share/henchline/call`), listening on `listen`:
-  `voice-call init --base-url https://this.computer.example:8790/ --tls own --listen 0.0.0.0:8790`. The app
-  trusts the system's certificate authorities and the ones installed on the phone, never a bare self-signed
-  server certificate: give it one from Let's Encrypt, or sign it with an authority of your own and install that
-  authority on the phone (Settings, Security, Install a certificate, CA certificate), or use a proxy.
+  `voice-call init --base-url https://this.computer.example:8790/ --tls own --listen 0.0.0.0:8790`. The
+  computer's signed description then names that certificate's key, and the app takes that key for this computer
+  once you have compared the fingerprint and paired: a self-signed certificate works with nothing installed on
+  the phone, under whatever name it carries. With no authority behind the certificate, the fingerprint is all
+  that says the computer is yours, and the app says so as you pair: compare it. The pin adds a way in and closes
+  none: a certificate from Let's Encrypt, or from an authority of your own installed on the phone (Settings,
+  Security, Install a certificate, CA certificate), is taken under that name as before. A new certificate with a
+  new key is taken on the computer's signed word the next time the app looks (within hours, or Check now):
+  restart the call server right after replacing the file, since it reads the certificate as it starts and
+  `voice-call directory` reads it when run. The certificate named is host.json's: `--cert` for one run must be
+  that same file.
 
 The command line (`--listen`, `--host`, `--port`, `--behind-proxy`, `--cert`/`--key`) wins over host.json for one run. Welcome home
 still asks Tailscale where the phone is; nothing else does.
