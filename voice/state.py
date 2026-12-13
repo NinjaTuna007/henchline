@@ -477,6 +477,12 @@ class Speaker:
         return cls(data["session"], data["agent"], data.get("where", ""), tab_from(data), data.get("at", 0.0),
                    int(data.get("pid") or 0), int(data.get("born") or 0), str(data.get("launcher") or ""))
 
+    def process_runs(self) -> bool:
+        """Its own process, the one pinned here, still runs: a later process given the same pid started at another
+        tick. False when nothing was pinned (pid or born 0: the process was gone by the time it was looked up)."""
+        from voice.agents import started
+        return bool(self.pid) and bool(self.born) and started(self.pid) == self.born
+
     def pin(self) -> bool:
         """Notes the agent's process in its tab (it is running: it just spoke or called), again when it changed (the
         same session resumed in a new process). Only its own tab is asked: this runs before every talkback clip.
@@ -498,7 +504,7 @@ class Speaker:
         born = started(pid)
         if (pid, born) == (self.pid, self.born):
             return False
-        if self.pid and self.born and started(self.pid) == self.born:
+        if self.process_runs():
             return False  # its own process still runs elsewhere: the agent in this tab is another one
         self.pid, self.born = pid, born
         if not self.launcher:  # read once: a launcher's chat stays one

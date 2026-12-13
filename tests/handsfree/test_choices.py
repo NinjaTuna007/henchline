@@ -131,7 +131,7 @@ class KeptByTheHook(unittest.TestCase):
         (CLAUDE_CHOICES / "abc.json").unlink(missing_ok=True)
         if kept is not None:
             write_json(CLAUDE_CHOICES / "abc.json", {"questions": kept, "at": at})
-        with mock.patch.object(routing, "started", return_value=7), \
+        with mock.patch("voice.agents.started", return_value=7), \
                 mock.patch("voice.resume.claude_session", return_value={"status": "waiting", "waitingFor": waiting,
                                                                         "sessionId": "abc", "statusUpdatedAt": 9_030}):
             return choices.claude_choices(speaker, TMUX)
@@ -161,7 +161,7 @@ class Answering(unittest.TestCase):
         keys = Keys(works)
         keys.agent_pid = lambda tab: 4242
         records = iter([record, *after])
-        with mock.patch.object(routing, "started", return_value=7), \
+        with mock.patch("voice.agents.started", return_value=7), \
                 mock.patch.object(routing, "desktop", return_value=mock.Mock(terminals=keys)), \
                 mock.patch.object(choices, "_choices_asked", return_value=(now, [COLOR, FRUIT])), \
                 mock.patch("voice.resume.claude_session", side_effect=lambda pid: next(records, record)), \
@@ -237,7 +237,7 @@ class ByVoice(unittest.TestCase):
         records = iter([asking] * 2 + ([record_after] if record_after else []))
         with mock.patch.object(routing, "place", return_value=""), \
                 mock.patch.object(routing, "in_call", return_value=False), \
-                mock.patch.object(routing, "started", return_value=7), \
+                mock.patch("voice.agents.started", return_value=7), \
                 mock.patch.object(routing, "say") as said, \
                 mock.patch.object(routing, "held") as held, \
                 mock.patch.object(routing, "desktop", return_value=mock.Mock(terminals=terms)), \

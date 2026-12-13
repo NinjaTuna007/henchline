@@ -618,7 +618,7 @@ class GrokDelivery(unittest.TestCase):
         terms.type_line.return_value = True
         with mock.patch.object(routing, "place", return_value=""), \
                 mock.patch.object(routing, "in_call", return_value=False), \
-                mock.patch.object(routing, "started", return_value=7), \
+                mock.patch("voice.agents.started", return_value=7), \
                 mock.patch.object(routing, "say"), \
                 mock.patch.object(routing, "desktop", return_value=mock.Mock(terminals=terms)), \
                 mock.patch("voice.grok_acp.is_driver_pane", return_value=helper), \
@@ -644,16 +644,19 @@ class GrokDelivery(unittest.TestCase):
 class AskingOnItsScreen(unittest.TestCase):
     """A Claude at a permission prompt gets nothing typed: the words' Enter would answer "1. Yes"."""
 
-    def deliver(self, waiting: str, urgent: bool = False, agent: str = "claude", born: int = 7, hold: bool = True):
+    def deliver(self, waiting: str, urgent: bool = False, agent: str = "claude", born: int = 7, hold: bool = True,
+                tabs_agent: int = 4242):
+        """The speaker is pid 4242, started at tick 7 (so born 7 means its process still runs); tabs_agent is the
+        agent in its tab now."""
         speaker = routing.Speaker(f"{agent}-asking", agent, "henchline", Tab("tmux", "%1"), pid=4242, born=born)
         terms = mock.Mock()
         terms.agent_running.return_value = True
-        terms.agent_pid.return_value = 5151  # the agent in that tab now
+        terms.agent_pid.return_value = tabs_agent
         terms.type_line.return_value = True
         self.waiting = mock.Mock(return_value=waiting)
         with mock.patch.object(routing, "place", return_value=""), \
                 mock.patch.object(routing, "in_call", return_value=False), \
-                mock.patch.object(routing, "started", return_value=7), \
+                mock.patch("voice.agents.started", return_value=7), \
                 mock.patch.object(routing, "say"), \
                 mock.patch.object(routing, "desktop", return_value=mock.Mock(terminals=terms)), \
                 mock.patch("voice.resume.claude_waiting", self.waiting), \
@@ -678,7 +681,15 @@ class AskingOnItsScreen(unittest.TestCase):
         terms.type_line.assert_not_called()
 
     def test_the_tabs_agent_is_asked_when_the_speakers_process_is_gone(self):
-        got, terms = self.deliver("permission prompt", born=3, hold=False)  # its pid now names another process
+        got, terms = self.deliver("permission prompt", born=3, tabs_agent=5151, hold=False)  # its pid is another's now
+        self.assertIs(got.refusal, routing.Refusal.AGENT_ASKING)
+        self.assertEqual(self.waiting.call_args.args[0], 5151)
+
+    def test_a_speaker_never_pinned_is_the_tabs_agent(self):
+        # born 0: the process was gone when it was looked up. A dead pid "started" at 0 too, which must not read as
+        # "still runs elsewhere": the tab's agent is asked, as for any gone process.
+        with mock.patch("voice.agents.started", return_value=0):
+            got, terms = self.deliver("permission prompt", born=0, tabs_agent=5151, hold=False)
         self.assertIs(got.refusal, routing.Refusal.AGENT_ASKING)
         self.assertEqual(self.waiting.call_args.args[0], 5151)
 
@@ -708,7 +719,7 @@ class AskingOnItsScreen(unittest.TestCase):
         terms.agent_running.return_value = True
         terms.agent_pid.return_value = 4242
         with mock.patch.object(routing, "place", return_value=""), \
-                mock.patch.object(routing, "started", return_value=7), \
+                mock.patch("voice.agents.started", return_value=7), \
                 mock.patch.object(routing, "desktop", return_value=mock.Mock(terminals=terms)), \
                 mock.patch.object(routing, "claude_asking", return_value="Claude is asking, so I didn't type that"), \
                 mock.patch.object(routing, "held") as held:
@@ -803,7 +814,7 @@ class HeldWords(unittest.TestCase):
         terms.agent_running.return_value = True
         terms.agent_pid.return_value = 4242
         with mock.patch.object(routing, "place", return_value=""), \
-                mock.patch.object(routing, "started", return_value=7), \
+                mock.patch("voice.agents.started", return_value=7), \
                 mock.patch.object(routing, "desktop", return_value=mock.Mock(terminals=terms)), \
                 mock.patch.object(routing, "claude_asking", return_value=""), \
                 mock.patch.object(routing, "held") as held:
@@ -824,7 +835,7 @@ class AnsweringFromThePhone(unittest.TestCase):
         terms.agent_pid.return_value = in_tab
         terms.press_keys.return_value = terms.interrupt.return_value = True
         records = iter([record, {"status": "busy"}])
-        with mock.patch.object(routing, "started", return_value=7), \
+        with mock.patch("voice.agents.started", return_value=7), \
                 mock.patch.object(routing, "desktop", return_value=mock.Mock(terminals=terms)), \
                 mock.patch("voice.resume.claude_session", side_effect=lambda pid: next(records, record)), \
                 mock.patch.object(choices.time, "sleep"):

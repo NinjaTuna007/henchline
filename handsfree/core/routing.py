@@ -504,10 +504,8 @@ def place(speaker: Speaker) -> str:
     wasn't). A note when the id is known but can't be reached. A folder placeholder, which has no id, is left on
     its saved tab."""
     from voice import resume
-    from voice.agents import started
     from voice.desktop import tmux
-    if (speaker.pid and speaker.tab and Path(f"/proc/{speaker.pid}").exists()
-            and started(speaker.pid) == speaker.born and desktop().terminals.agent_pid(speaker.tab) == speaker.pid):
+    if speaker.tab and speaker.process_runs() and desktop().terminals.agent_pid(speaker.tab) == speaker.pid:
         return ""  # already the process we pinned for this id
     chat = resume.chat_id(speaker.session)
     if speaker.in_editor:
@@ -600,7 +598,7 @@ def reachable(speaker: Speaker) -> bool:
             _tabs = (time.monotonic(), desktop().terminals.agent_tabs())
         pid = next((pid for tab, pid in _tabs[1] if tab == speaker.tab), 0)
         if speaker.pid:  # its own process, known: there exactly while that one runs in its tab
-            return pid == speaker.pid and started(pid) == speaker.born
+            return pid == speaker.pid and speaker.process_runs()
         running = process(pid) if pid else None
         if not running or running.agent != speaker.agent:
             return False
@@ -817,8 +815,7 @@ _unrecorded: set[int] = set()  # Claude processes logged once as having no recor
 def claude_pid(speaker: Speaker, tab: Tab) -> int:
     """The Claude process behind a speaker: its own while it lives (deliver_words has checked it is the tab's),
     else the agent in that tab now. 0: none."""
-    alive = bool(speaker.pid) and started(speaker.pid) == speaker.born
-    return speaker.pid if alive else desktop().terminals.agent_pid(tab)
+    return speaker.pid if speaker.process_runs() else desktop().terminals.agent_pid(tab)
 
 
 def claude_question(speaker: Speaker, tab: Tab) -> str:
@@ -1170,8 +1167,7 @@ def deliver_words(text: str, heard: Heard, to: Speaker | None = None, urgent: bo
         log(HANDSFREE_LOG, f"no agent running in {tab.address}")
         return refuse(Refusal.AGENT_GONE, "I heard you, but the agent I was talking to isn't running any more, so I "
                       "didn't type it anywhere.", quiet)
-    if speaker.pid and Path(f"/proc/{speaker.pid}").exists() and started(speaker.pid) == speaker.born \
-            and desktop().terminals.agent_pid(tab) != speaker.pid:
+    if speaker.process_runs() and desktop().terminals.agent_pid(tab) != speaker.pid:
         # Its own process still runs, but not in this tab: another agent is there (a tab taken from an inherited
         # environment, 2026-11-23). Typing would hand that agent these words as its own.
         log(HANDSFREE_LOG, f"{speaker.agent} {speaker.pid} isn't the agent in {tab.address}: not typed")
