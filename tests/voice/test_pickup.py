@@ -44,6 +44,48 @@ class ClaudeLastTool(unittest.TestCase):
         self.assertEqual(pickup.claude_last_tool("abc", self.home), "")
         self.assertEqual(pickup.claude_last_tool("nope", self.home), "")
 
+    def test_full_the_whole_action(self):
+        prompt = {"type": "user", "message": {"content": "go"}}
+        self.write(prompt, self.use("c", "Bash", {"command": "git push\nrm -rf x", "description": "Push"}))
+        self.assertEqual(pickup.claude_last_tool("abc", self.home, full=True), "Bash: git push\nrm -rf x")
+        self.assertEqual(pickup.claude_last_tool("abc", self.home), "Push")
+        self.assertEqual(pickup.claude_last_tool("nope", self.home, full=True), "")
+
+
+class ToolAsked(unittest.TestCase):
+    def asked(self, name, **given):
+        return pickup.tool_asked({"type": "tool_use", "name": name, "input": given})
+
+    def test_a_command_in_full_with_its_secrets_hidden(self):
+        command = "export GH=ghp_abcdefghijklmnopqrstuvwxyz0123\ncurl -d token=s3cr3t https://x.org\nls"
+        self.assertEqual(self.asked("Bash", command=command, description="Upload"),
+                         "Bash: export GH=[hidden]\ncurl -d token=[hidden] https://x.org\nls")
+        self.assertEqual(self.asked("PowerShell", command="Remove-Item x"), "PowerShell: Remove-Item x")
+
+    def test_files_by_their_whole_path_and_how_much_changes(self):
+        home = Path.home()
+        self.assertEqual(self.asked("Edit", file_path=f"{home}/p/a.py", old_string="a\nb\nc",
+                                    new_string="1\n2\n3\n4\n5"), "Edit ~/p/a.py: 3 lines -> 5 lines")
+        self.assertEqual(self.asked("MultiEdit", file_path="/etc/x.conf", edits=[{}, {}]),
+                         "MultiEdit /etc/x.conf: 2 edits")
+        there = home / "there.txt"
+        there.write_text("old")
+        self.assertEqual(self.asked("Write", file_path=str(there), content="a\nb"),
+                         "Write ~/there.txt: replaces file, 2 lines")
+        self.assertEqual(self.asked("Write", file_path=f"{home}/new.txt", content="a"),
+                         "Write ~/new.txt: new file, 1 lines")
+        self.assertEqual(self.asked("NotebookEdit", notebook_path=f"{home}/n.ipynb", cell_id="c3", edit_mode="insert",
+                                    new_source="x"), "NotebookEdit ~/n.ipynb: cell c3, insert")
+        self.assertEqual(self.asked("Edit", file_path=f"{home}x/a.py", old_string="", new_string="a"),
+                         f"Edit {home}x/a.py: 0 lines -> 1 lines")  # only the home folder itself becomes ~
+
+    def test_the_web_and_other_tools(self):
+        self.assertEqual(self.asked("WebFetch", url="https://bob:pw@x.org/a", prompt="sum"),
+                         "WebFetch: https://bob:[hidden]@x.org/a")
+        self.assertEqual(self.asked("WebSearch", query="weather"), "WebSearch: weather")
+        self.assertEqual(self.asked("mcp__db__query", sql="select 1", api_key="k1"),
+                         'mcp__db__query: {"sql":"select 1","api_key":[hidden]}')
+
 
 class ClaudeTook(unittest.TestCase):
     def setUp(self):

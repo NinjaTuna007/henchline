@@ -14,13 +14,13 @@ what it was shown. Words that came from the call itself (tagged [hands-free …]
 from __future__ import annotations
 
 import json
-import re
 import sys
 import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # the repository, for voice/
 from voice.agents import identity  # noqa: E402
+from voice.secret_shapes import hidden  # noqa: E402
 from voice.state import CALL_MIRROR, in_call, write_json  # noqa: E402
 
 # Prompts that are not the user's typing: a subagent's or another session's report, a task's notice (one
@@ -29,21 +29,6 @@ NOT_THE_USER = ("<agent-message", "<task-notification", "<system-reminder", "<cr
                 "<local-command", "<command-")
 LONGEST = 4000  # characters of one line in the chat
 TAIL = 512 * 1024  # bytes of the transcript read for the reply: a long session's whole file would be megabytes
-SECRETS = [  # the shapes secrets usually come in, and what each becomes
-    (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----", re.S), "[hidden]"),
-    (re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}"
-                r"|sk-[A-Za-z0-9_-]{20,}|xox[abpr]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{30,}"
-                r"|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]+)"),
-     "[hidden]"),
-    (re.compile(r"(?i)\b(password|passwd|secret|token|api[_-]?key|access[_-]?key)(\s*[:=]\s*)\S+"), r"\1\2[hidden]"),
-    (re.compile(r"\b(\w+://[^:/\s@]+:)[^@\s]+@"), r"\1[hidden]@"),  # a password in a URL
-]
-
-
-def hidden(text: str) -> str:
-    for shape, instead in SECRETS:
-        text = shape.sub(instead, text)
-    return text
 
 
 def reply(transcript: Path) -> str:
