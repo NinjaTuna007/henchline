@@ -40,7 +40,8 @@ make_venv() {
     if [ -e "$path" ]; then ln -sfn "$path" "$venv/system/${path##*/}"; fi
   done
   site=$(venv_python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')
-  echo "$venv/system" > "$site/apt-packages.pth"
+  # The real path: a venv reached through a link (an install test's throwaway HOME) must not name the link
+  echo "$(cd "$venv" && pwd -P)/system" > "$site/apt-packages.pth"
 }
 
 need_apt() {
