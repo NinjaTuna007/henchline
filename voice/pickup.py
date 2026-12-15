@@ -11,6 +11,8 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+from voice.secret_shapes import hidden
+
 KEY_WORDS = 12  # the first words of a message identify it in the log
 
 
@@ -178,13 +180,53 @@ def tool_label(call: dict) -> str:
     return words[:60] + ("…" if len(words) > 60 else "")
 
 
-def claude_last_tool(uuid: str, home: Path | None = None) -> str:
-    """What Claude Code is asking to do in that chat, in tool_label's words: the oldest tool call of its latest
-    turn still without a result (of several called at once, the first waits on its answer first). Empty when the
-    log has none near its end."""
+ASKED_MOST = 2000  # characters of tool_asked the phone's permission card shows; a longer one is answered at the laptop
+
+
+def _home_short(path: object) -> str:
+    """A path in full, with the home folder as ~."""
+    text, home = str(path), str(Path.home())
+    return "~" + text[len(home):] if text == home or text.startswith(home + "/") else text
+
+
+def _lines(text: object) -> int:
+    return len(str(text or "").splitlines())
+
+
+def tool_asked(call: dict) -> str:
+    """What a tool call will do, in full, for the user to allow or refuse it from the phone: a command with all
+    its lines, a file's whole path and how much changes, a fetch's address. Secrets hidden (hidden())."""
+    name = str(call.get("name", ""))
+    given = call.get("input") if isinstance(call.get("input"), dict) else {}
+    path = _home_short(given.get("file_path") or given.get("notebook_path") or "")
+    if name in ("Bash", "PowerShell"):
+        asked = f"{name}: {given.get('command', '')}"
+    elif name == "Edit":
+        asked = f"Edit {path}: {_lines(given.get('old_string'))} lines -> {_lines(given.get('new_string'))} lines"
+    elif name == "MultiEdit":
+        edits = given.get("edits")
+        asked = f"MultiEdit {path}: {len(edits) if isinstance(edits, list) else 0} edits"
+    elif name == "Write":
+        there = Path(str(given.get("file_path") or "")).expanduser().is_file()
+        asked = f"Write {path}: {'replaces file' if there else 'new file'}, {_lines(given.get('content'))} lines"
+    elif name == "NotebookEdit":
+        asked = (f"NotebookEdit {path}: cell {given.get('cell_id') or given.get('cell_number') or 'new'}, "
+                 f"{given.get('edit_mode') or 'replace'}")
+    elif name == "WebFetch":
+        asked = f"WebFetch: {given.get('url', '')}"
+    elif name == "WebSearch":
+        asked = f"WebSearch: {given.get('query', '')}"
+    else:
+        asked = f"{name}: {json.dumps(given, ensure_ascii=False, separators=(',', ':'))}"
+    return hidden(asked)
+
+
+def _waiting_calls(uuid: str, home: Path | None = None) -> list[dict]:
+    """The tool calls of Claude Code's latest turn in that chat still without a result, oldest first (of several
+    called at once, the first waits on its answer first). Empty when the log has none near its end."""
     for log_file in ((home or Path.home()) / ".claude/projects").glob(f"*/{uuid}.jsonl"):
         answered: set[str] = set()
-        waiting: dict | None = None
+        waiting: list[dict] = []
         for entry in _backwards(log_file, most=1024 * 1024):
             if entry.get("isSidechain"):  # a helper's own lines, in logs that kept them here
                 continue
@@ -198,6 +240,15 @@ def claude_last_tool(uuid: str, home: Path | None = None) -> str:
             elif entry.get("type") == "assistant":
                 for part in reversed(parts):
                     if part.get("type") == "tool_use" and str(part.get("id", "")) not in answered:
-                        waiting = part
-        return tool_label(waiting) if waiting else ""
-    return ""
+                        waiting.insert(0, part)
+        return waiting
+    return []
+
+
+def claude_last_tool(uuid: str, home: Path | None = None, full: bool = False) -> str:
+    """What Claude Code is asking to do in that chat, in tool_label's words (full: tool_asked's): the oldest tool
+    call of its latest turn still without a result. Empty when the log has none near its end."""
+    waiting = _waiting_calls(uuid, home)
+    if not waiting:
+        return ""
+    return tool_asked(waiting[0]) if full else tool_label(waiting[0])

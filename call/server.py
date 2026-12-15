@@ -72,8 +72,9 @@ from call.auth import SIGNED  # noqa: E402  (a name only: the signed API itself 
 from voice import chains, commands, cursor_cli, files, grok_acp, minions, permissions, pickup, plans, reminders, snaps, spool, screenshot, subagents, usage, voices, workflows  # noqa: E402
 from voice.agents import AGENT_VOICES, DEFAULT_VOICE  # noqa: E402
 from voice.delivery import Refusal  # noqa: E402
+from voice.secret_shapes import hidden  # noqa: E402
 from voice.state import LAPTOP_AUDIO_PATH  # noqa: E402  (bound of the phone audio's path here, for ear_cut)
-from voice.desktop import current as desktop, cursor_bridge, tmux  # noqa: E402
+from voice.desktop import Tab, current as desktop, cursor_bridge, tmux  # noqa: E402
 from voice.launchers import read_launchers  # noqa: E402
 from voice.state import (AWAY, RENAMED, BY_HANDSFREE, CALL, CALL_BUTTON_ONLY, CALL_SILENT, CALL_STAY_ON, CALL_HANGUP, CALL_MIRROR, CALL_ORIGIN,  # noqa: E402
                          CALL_DROPPED, REJOIN, CALL_EAR, CALL_EAR_SINCE, CALL_GAP, CALL_LAPTOP_HEARD, laptop_heard_until, LINE_DOWN_HOLD, BY_PHONE_EAR, Ears,
@@ -3073,10 +3074,13 @@ async def chat_working(request: web.Request) -> web.Response:
 def question_of(target: Speaker) -> dict | None:
     """What a Claude in a terminal waits on the user to answer on its screen, for the chat's question card:
     {"kind": "permission" (Yes and No answer it from the phone) | "choices" (its multiple-choice questions, picked
-    from the phone) | "dialog" (only on the laptop), "what": a permission's tool in tool_label's words,
+    from the phone) | "dialog" (only on the laptop), "what": a permission's action,
     "questions": the choices' questions (choices.claude_choices), "asked": which question (its record's
     statusUpdatedAt, sent back with the answer), "enter": true in a Cursor terminal, where Yes is Enter on the
-    highlighted choice and questions with several picks are answered on the laptop}. None when it asks nothing."""
+    highlighted choice and questions with several picks are answered on the laptop}. None when it asks nothing.
+    A permission's "what" is the whole action (pickup.tool_asked), "said" the agent's own description of a command
+    ("" if none); "dialog" instead when the action is longer than the card shows (pickup.ASKED_MOST) or the log's
+    waiting call can't be told to be the one on the screen."""
     if target.in_editor or not target.tab:
         return None
     from voice import resume
@@ -3093,8 +3097,32 @@ def question_of(target: Speaker) -> dict | None:
             return {"kind": "choices", "questions": questions, "asked": record.get("statusUpdatedAt"),
                     "enter": in_cursor}
         return {"kind": "dialog", "what": ""}
-    return {"kind": "permission", "what": pickup.claude_last_tool(str(record.get("sessionId") or "")),
+    calls = pickup._waiting_calls(str(record.get("sessionId") or ""))  # read once: the card and its check agree
+    what = pickup.tool_asked(calls[0]) if calls else ""
+    if not what or len(what) > pickup.ASKED_MOST or not _prompted_for(target.tab, calls):
+        return {"kind": "dialog", "what": ""}
+    given = calls[0].get("input") if isinstance(calls[0].get("input"), dict) else {}
+    said = given.get("description") if calls[0].get("name") in ("Bash", "PowerShell") else ""
+    return {"kind": "permission", "what": what, "said": hidden(" ".join(str(said or "").split())),
             "asked": record.get("statusUpdatedAt"), "enter": in_cursor}
+
+
+def _prompted_for(tab: Tab, calls: list[dict]) -> bool:
+    """Is Claude's permission prompt about the oldest of its waiting tool calls (calls, oldest first)? Of several
+    run at once, another may be the one asked about. A tmux pane must show the command's first line (or the
+    file's name) on its screen; Claude wraps long lines, so spacing is left out of the comparison. A tool whose
+    prompt shows nothing known, or a terminal whose screen can't be read here, is taken only as the one call
+    waiting."""
+    given = calls[0].get("input") if isinstance(calls[0].get("input"), dict) else {}
+    if calls[0].get("name") in ("Bash", "PowerShell"):
+        first = next((line for line in str(given.get("command", "")).splitlines() if line.strip()), "")
+        sign = "".join(first.split())[:40]
+    else:
+        path = given.get("file_path") or given.get("notebook_path")
+        sign = "".join(Path(path).name.split()) if isinstance(path, str) and path else ""
+    if not sign or tab.owner != tmux.OWNER:
+        return len(calls) == 1
+    return sign in "".join(tmux.out("capture-pane", "-p", "-t", tab.address).split())
 
 
 async def chat_answer(request: web.Request) -> web.Response:

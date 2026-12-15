@@ -9,16 +9,8 @@ import mirror
 
 
 class Secrets(unittest.TestCase):
-    def test_common_shapes_are_hidden(self):
+    def test_hidden_before_the_phone(self):  # its shapes: tests/voice/test_secret_shapes.py
         self.assertEqual(mirror.hidden("my token=abc123xyz ok"), "my token=[hidden] ok")
-        self.assertEqual(mirror.hidden("password: s3cret!"), "password: [hidden]")
-        self.assertEqual(mirror.hidden("postgres://bob:hunter2@db/x"), "postgres://bob:[hidden]@db/x")
-        self.assertEqual(mirror.hidden("key ghp_abcdefghijklmnopqrstuvwxyz0123 end"), "key [hidden] end")
-        self.assertEqual(mirror.hidden("-----BEGIN RSA PRIVATE KEY-----\nAAA\n-----END RSA PRIVATE KEY-----"), "[hidden]")
-
-    def test_ordinary_text_is_left_alone(self):
-        for text in ("normal text", "see https://example.com/a:b", "the token is ready"):
-            self.assertEqual(mirror.hidden(text), text)
 
 
 class Reply(unittest.TestCase):

@@ -41,6 +41,67 @@ class TheCard(unittest.TestCase):
         self.assertEqual(self.card(Tab("tmux", "%1"), []), {"kind": "dialog", "what": ""})
 
 
+PERMISSION = {"status": "waiting", "waitingFor": "permission prompt", "statusUpdatedAt": 7, "sessionId": "abc"}
+PUSH = {"type": "tool_use", "id": "a", "name": "Bash",
+        "input": {"command": "git push --force origin main\nrm -rf build", "description": "Push  it"}}
+READ = {"type": "tool_use", "id": "b", "name": "Read", "input": {"file_path": "/home/u/notes.md"}}
+SCREEN = """ Bash command
+
+   git push --force origin
+   main
+   rm -rf build
+   Push it
+
+ Do you want to proceed?
+ > 1. Yes
+"""
+
+
+class PermissionCard(unittest.TestCase):
+    def card(self, calls, tab=Tab("tmux", "%1"), screen=SCREEN):
+        speaker = Speaker("claude-q", "claude", "x", tab)
+        with mock.patch.object(server.routing, "claude_pid", return_value=4242), \
+                mock.patch("voice.resume.claude_session", return_value=PERMISSION), \
+                mock.patch("voice.resume.claude_waiting", return_value="permission prompt"), \
+                mock.patch.object(server.pickup, "_waiting_calls", return_value=calls) as read, \
+                mock.patch.object(server.tmux, "out", return_value=screen) as shown:
+            card = server.question_of(speaker)
+        read.assert_called_once_with("abc")
+        if tab.owner == "tmux" and card["kind"] == "permission":  # never a card its screen wasn't read for
+            shown.assert_called_once_with("capture-pane", "-p", "-t", "%1")
+        return card
+
+    def test_the_whole_command_and_what_the_agent_said_it_does(self):
+        self.assertEqual(self.card([PUSH]), {"kind": "permission",
+                                             "what": "Bash: git push --force origin main\nrm -rf build",
+                                             "said": "Push it", "asked": 7, "enter": False})
+
+    def test_a_file_by_its_name_on_the_screen(self):
+        edit = {"type": "tool_use", "id": "c", "name": "Edit",
+                "input": {"file_path": "/srv/app/routing.py", "old_string": "a", "new_string": "b\nc"}}
+        self.assertEqual(self.card([edit, PUSH], screen=" Edit file\n  routing.py\n Do you want to make this edit?"),
+                         {"kind": "permission", "what": "Edit /srv/app/routing.py: 1 lines -> 2 lines", "said": "",
+                          "asked": 7, "enter": False})
+
+    def test_more_than_the_card_shows_is_for_the_laptop(self):
+        long = dict(PUSH, input={"command": "echo " + "x" * server.pickup.ASKED_MOST})
+        self.assertEqual(self.card([long], screen="echo" + "x" * 50), {"kind": "dialog", "what": ""})
+
+    def test_no_waiting_call_is_for_the_laptop(self):
+        self.assertEqual(self.card([]), {"kind": "dialog", "what": ""})
+
+    def test_another_call_on_the_screen_is_for_the_laptop(self):
+        # Two run at once: the log's oldest isn't the one Claude asks about
+        self.assertEqual(self.card([PUSH, READ], screen=" Read file\n  notes.md\n Do you want to proceed?"),
+                         {"kind": "dialog", "what": ""})
+        self.assertEqual(self.card([PUSH], screen=""), {"kind": "dialog", "what": ""})  # nothing read
+
+    def test_a_screen_not_read_here_takes_only_a_lone_call(self):
+        cursor = Tab("cursor-term", "1/1")
+        self.assertEqual(self.card([PUSH], tab=cursor)["kind"], "permission")
+        self.assertEqual(self.card([PUSH, READ], tab=cursor), {"kind": "dialog", "what": ""})
+
+
 class TextedWhileAway(unittest.IsolatedAsyncioTestCase):
     async def run_looks(self, away, asked):
         """The loop's looks, one per entry of asked (the question up then); the texts it sent."""
