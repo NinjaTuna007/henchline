@@ -72,6 +72,19 @@ class ToolAsked(unittest.TestCase):
         self.assertEqual(self.asked("Edit", file_path=f"{home}x/a.py", old_string="", new_string="a"),
                          f"Edit {home}x/a.py: 0 lines -> 1 line")  # only the home folder itself becomes ~
 
+    def test_a_helpers_call_is_not_worded(self):  # its own calls, the ones it asks about, aren't in this log
+        self.assertEqual(self.asked("Agent", prompt="x", description="Look"), "")
+        self.assertEqual(self.asked("Task", prompt="x"), "")
+
+    def test_what_the_prompt_shows_of_a_call(self):
+        shown = pickup.tool_shown
+        self.assertEqual(shown({"name": "Bash", "input": {"command": "\n  mkdir -p out && cd out\nls -la"}}),
+                         "mkdir -p out && cd out")
+        self.assertEqual(shown({"name": "Write", "input": {"file_path": "/tmp/a/hello.txt"}}), "hello.txt")
+        self.assertEqual(shown({"name": "NotebookEdit", "input": {"notebook_path": "/tmp/n.ipynb"}}), "n.ipynb")
+        self.assertEqual(shown({"name": "WebFetch", "input": {"url": "https://x.org"}}), "")
+        self.assertEqual(shown({"name": "Bash", "input": "not an object"}), "")
+
     def test_what_the_agent_said_a_command_does(self):
         self.assertEqual(pickup.tool_said({"name": "Bash", "input": {"command": "x", "description": "Run\n  tests"}}),
                          "Run tests")

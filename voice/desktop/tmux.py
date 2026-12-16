@@ -20,7 +20,7 @@ from enum import Enum
 from pathlib import Path
 
 from voice.agents import process
-from voice.desktop import KEY_SETTLE, Tab, Terminals, Window, typeable
+from voice.desktop import KEY_SETTLE, Tab, Terminals, Window, home_short, typeable
 from voice.launchers import HENCHLINE_LAUNCHER, Launcher
 
 OWNER = "tmux"
@@ -341,6 +341,13 @@ def _flat_rule(line: str) -> bool:
     return len(body) >= 20 and set(body) <= RULES
 
 
+def claude_prompt(lines: list[str]) -> list[str]:
+    """What Claude shows below its last flat rule: the question or prompt box it has up now, without the chat
+    above. All the lines when there is no rule (a question taller than the pane fills it)."""
+    rules = [i for i, line in enumerate(lines) if _flat_rule(line)]
+    return lines[rules[-1] + 1:] if rules else lines
+
+
 def _grok_top(line: str) -> bool:
     body = line.strip()
     return len(body) >= 20 and body.startswith(GROK_TOP) and set(body) <= set("╭╮─")
@@ -603,7 +610,7 @@ def accept_trust(tab: Tab, folder: Path, agent: str = "claude", wait: float = 12
     if agent not in TRUST_QUESTIONS:
         return False
     words, mark, yes = TRUST_QUESTIONS[agent]
-    shown = str(folder).replace(str(Path.home()), "~", 1)
+    shown = home_short(folder)
 
     def screen() -> list[str]:  # the bottom of the pane: where the question and its answers are
         return out("capture-pane", "-p", "-t", tab.address).splitlines()[-30:]
@@ -638,7 +645,7 @@ def _accept_trust_by_key(tab: Tab, folder: Path, agent: str, wait: float) -> boo
     on screen, with the folder's own path and the yes answer naming that key. The whole pane is read: Grok
     centres its question, so it is not in the last lines."""
     words, yes, key = _TRUST_KEYS[agent]
-    shown = str(folder).replace(str(Path.home()), "~", 1)
+    shown = home_short(folder)
     until = time.monotonic() + wait
     while time.monotonic() < until:
         lines = [line.strip() for line in out("capture-pane", "-p", "-t", tab.address).splitlines()]

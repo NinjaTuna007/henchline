@@ -11,6 +11,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+from voice.desktop import home_short
 from voice.secret_shapes import hidden
 
 KEY_WORDS = 12  # the first words of a message identify it in the log
@@ -190,12 +191,6 @@ def tool_label(call: dict) -> str:
 ASKED_MOST = 2000  # characters of tool_asked the phone's permission card shows; a longer one is answered at the laptop
 
 
-def _home_short(path: object) -> str:
-    """A path in full, with the home folder as ~."""
-    text, home = str(path), str(Path.home())
-    return "~" + text[len(home):] if text == home or text.startswith(home + "/") else text
-
-
 def _lines(text: object) -> str:
     """How many lines: "1 line", "3 lines"."""
     count = len(str(text or "").splitlines())
@@ -204,10 +199,13 @@ def _lines(text: object) -> str:
 
 def tool_asked(call: dict) -> str:
     """What a tool call will do, in full, for the user to allow or refuse it from the phone: a command with all
-    its lines, a file's whole path and how much changes, a fetch's address. Secrets hidden (hidden())."""
+    its lines, a file's whole path and how much changes, a fetch's address. Secrets hidden (hidden()). "" for a
+    helper's call (Agent, Task): the helper's own calls, the ones it may be asking about, are not in this log."""
     name = str(call.get("name", ""))
+    if name in ("Agent", "Task"):
+        return ""
     given = _input(call)
-    path = _home_short(given.get("file_path") or given.get("notebook_path") or "")
+    path = home_short(given.get("file_path") or given.get("notebook_path") or "")
     if name in COMMAND_TOOLS:
         asked = f"{name}: {given.get('command', '')}"
     elif name == "Edit":
@@ -228,6 +226,16 @@ def tool_asked(call: dict) -> str:
     else:
         asked = f"{name}: {json.dumps(given, ensure_ascii=False, separators=(',', ':'))}"
     return hidden(asked)
+
+
+def tool_shown(call: dict) -> str:
+    """What Claude's permission prompt shows of that call, to find it on the screen: a command's first line, or a
+    file's name; "" for a tool whose prompt shows nothing known here."""
+    given = _input(call)
+    if call.get("name") in COMMAND_TOOLS:
+        return next((line.strip() for line in str(given.get("command", "")).splitlines() if line.strip()), "")
+    path = given.get("file_path") or given.get("notebook_path")
+    return Path(path).name if isinstance(path, str) and path else ""
 
 
 def tool_said(call: dict) -> str:

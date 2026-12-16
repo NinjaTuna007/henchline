@@ -27,6 +27,21 @@ def screen(name: str) -> list[str]:
     return (SCREENS / f"{name}.txt").read_text().splitlines()
 
 
+class ClaudePrompt(unittest.TestCase):
+    def test_what_is_below_its_last_rule_on_real_screens(self):
+        bash = tmux.claude_prompt(screen("claude-2.1.345-permission-bash-lines"))
+        self.assertEqual(bash[0], " Bash command")
+        self.assertIn(" │ mkdir -p out && cd out", bash)
+        self.assertFalse(any("Run exactly" in line for line in bash))  # the user's prompt above: chat, not prompt
+        write = tmux.claude_prompt(screen("claude-2.1.345-permission-write-below-bash"))
+        self.assertEqual(write[:2], [" Create file", " hello.txt"])
+        self.assertFalse(any("wc -l" in line for line in write))  # the command run before it
+
+    def test_a_question_taller_than_the_pane_is_all_of_it(self):
+        edit = screen("claude-2.1.345-permission-long-edit")
+        self.assertEqual(tmux.claude_prompt(edit), edit)
+
+
 class WhereTheWordsAre(unittest.TestCase):
     def test_each_agents_real_screens(self):
         cases = [
