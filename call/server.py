@@ -3107,26 +3107,15 @@ def question_of(target: Speaker) -> dict | None:
 def _prompted_for(tab: Tab, calls: list[dict]) -> bool:
     """Is Claude's permission prompt about the oldest of its waiting tool calls (calls, oldest first)? Of several
     run at once, another may be the one asked about, and Claude Code 2.1.345 logs an Edit only once it is
-    answered, so a waiting Edit is never in the log: the one on screen may not be there at all. A helper's own call
-    (inside an Agent or Task call) isn't in this log either: never taken. In a tmux pane, the prompt (below its
-    top rule, or the whole screen when it fills it) must show the command's first line or the file's name;
-    Claude wraps long lines and marks a command's lines with │, so those and spacing are left out of the
-    comparison. A tool whose prompt shows nothing known, or a terminal whose screen can't be read here, is taken
-    only as the one call waiting."""
-    name, given = calls[0].get("name"), pickup._input(calls[0])
-    if name in ("Agent", "Task"):
-        return False
-    if name in pickup.COMMAND_TOOLS:
-        first = next((line for line in str(given.get("command", "")).splitlines() if line.strip()), "")
-        sign = "".join(first.split())[:40]
-    else:
-        path = given.get("file_path") or given.get("notebook_path")
-        sign = "".join(Path(path).name.split()) if isinstance(path, str) and path else ""
+    answered, so a waiting Edit is never in the log: the one on screen may not be there at all. In a tmux pane,
+    the prompt (tmux.claude_prompt) must show what it shows of that call (pickup.tool_shown); Claude wraps long
+    lines and marks a command's lines with │, so those and spacing are left out of the comparison. A call whose
+    prompt shows nothing known, or a terminal whose screen can't be read here, is taken only as the one call
+    waiting."""
+    sign = "".join(pickup.tool_shown(calls[0]).split())[:40]
     if not sign or tab.owner != tmux.OWNER:
         return len(calls) == 1
-    lines = tmux.out("capture-pane", "-p", "-t", tab.address).splitlines()
-    rules = [i for i, line in enumerate(lines) if len(line.strip()) >= 20 and not line.strip().strip("─")]
-    prompt = lines[rules[-1] + 1:] if rules else lines
+    prompt = tmux.claude_prompt(tmux.out("capture-pane", "-p", "-t", tab.address).splitlines())
     return sign in "".join("".join(prompt).replace("│", "").split())
 
 

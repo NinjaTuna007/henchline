@@ -16,6 +16,7 @@ import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from functools import cache
+from pathlib import Path
 
 
 RAISE_TRIES = 3  # attempts to bring a window to the front before giving up
@@ -34,6 +35,12 @@ def typeable(text: str, raw: bool = False) -> str:
     around them (Konsole's sendText), where a tab is a keystroke too, so it becomes a space."""
     text = _CONTROLS.sub("", str(text).replace("\r\n", "\n").replace("\r", "\n"))
     return text.replace("\t", " ") if raw else text
+
+
+def home_short(path: object) -> str:
+    """A path in full, with the home folder as ~ (only the folder itself: /home/u2 is not ~2)."""
+    text, home = str(path), str(Path.home())
+    return "~" + text[len(home):] if text == home or text.startswith(home + "/") else text
 
 
 # How Cursor ends an editor window's title: "<file> - <workspace> - Cursor", and since 3.33 "… - Grok Build"

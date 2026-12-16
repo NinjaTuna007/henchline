@@ -5,7 +5,7 @@ import unittest
 from unittest import mock
 
 from tests import sandbox  # first: a throwaway HOME
-from voice.desktop import Desktop, Tab, typeable
+from voice.desktop import Desktop, Tab, home_short, typeable
 
 assert sandbox.HOME
 
@@ -28,6 +28,15 @@ class Typeable(unittest.TestCase):
     def test_ordinary_words_are_untouched(self):
         words = "Zażółć gęślą jaźń — “quotes”, emoji 🙂, a\nsecond line"
         self.assertEqual(typeable(words), words)
+
+
+class HomeShort(unittest.TestCase):
+    def test_only_the_home_folder_itself_becomes_a_tilde(self):
+        home = sandbox.HOME
+        self.assertEqual(home_short(f"{home}/p/a.py"), "~/p/a.py")
+        self.assertEqual(home_short(home), "~")
+        self.assertEqual(home_short(f"{home}2/a.py"), f"{home}2/a.py")  # another user's home: not ~2/a.py
+        self.assertEqual(home_short("/etc/x.conf"), "/etc/x.conf")
 
 
 class EachPath(unittest.TestCase):
