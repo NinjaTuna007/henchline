@@ -75,10 +75,15 @@ object OkHttpTransport : Http {
         override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
     }
 
-    /** A client for one request under a certificate rule of its own: on a connection nothing else will use. */
-    private fun once(factory: SSLSocketFactory, trust: X509TrustManager, names: HostnameVerifier): OkHttpClient =
-        client.newBuilder().sslSocketFactory(factory, trust).hostnameVerifier(names)
-            .connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS)).build()
+    /** One request under a certificate rule of its own: on a connection nothing else will use, closed once `ask` is
+     *  done with it, answered or not. (A pool that keeps no idle connection would not do: over HTTP/2, OkHttp 4.12
+     *  closes its socket as the body's last byte is read, before the end of the stream is seen, and the last read
+     *  fails.) */
+    private fun <T> once(factory: SSLSocketFactory, trust: X509TrustManager, names: HostnameVerifier, ask: (OkHttpClient) -> T): T {
+        val oneOff = client.newBuilder().sslSocketFactory(factory, trust).hostnameVerifier(names)
+            .connectionPool(ConnectionPool(1, 1, TimeUnit.SECONDS)).build()
+        try { return ask(oneOff) } finally { oneOff.connectionPool.evictAll() }
+    }
 
     override fun send(method: String, url: HttpUrl, body: ByteArray?, headers: Map<String, String>, pin: TlsPin): HttpAnswer {
         require(url.isHttps) { "a computer is only reached over https" }
@@ -94,14 +99,14 @@ object OkHttpTransport : Http {
             is TlsPin.Key -> {
                 val here = tlsAuthority(url.host, url.port)
                 val trust = PinnedTrust({ authority -> if (authority == here) setOf(pin.sha256) else emptySet() })
-                answer(once(trust.socketFactory, trust.trustManager, trust.hostnameVerifier))
+                once(trust.socketFactory, trust.trustManager, trust.hostnameVerifier) { answer(it) }
             }
             TlsPin.Unchecked -> {
                 // Nothing of the phone's goes to whoever answers: a plain fetch
                 require(method == "GET" && body == null && headers.isEmpty()) { "only a description is fetched unchecked" }
                 val anyone = Anyone()
                 val factory = SSLContext.getInstance("TLS").apply { init(null, arrayOf(anyone), null) }.socketFactory
-                answer(once(factory, anyone) { _, _ -> true }) { anyone.presented }
+                once(factory, anyone, { _, _ -> true }) { answer(it) { anyone.presented } }
             }
         }
     }
