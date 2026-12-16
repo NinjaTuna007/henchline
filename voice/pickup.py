@@ -188,7 +188,7 @@ def tool_label(call: dict) -> str:
     return words[:60] + ("…" if len(words) > 60 else "")
 
 
-ASKED_MOST = 2000  # characters of tool_asked the phone's permission card shows; a longer one is answered at the laptop
+ASKED_MOST = 2000  # our cap on tool_asked's characters: a longer action isn't read on a phone, so the laptop answers it
 
 
 def _lines(text: object) -> str:
@@ -205,7 +205,7 @@ def tool_asked(call: dict) -> str:
     if name in ("Agent", "Task"):
         return ""
     given = _input(call)
-    path = home_short(given.get("file_path") or given.get("notebook_path") or "")
+    path = home_short(str(given.get("file_path") or given.get("notebook_path") or ""))
     if name in COMMAND_TOOLS:
         asked = f"{name}: {given.get('command', '')}"
     elif name == "Edit":
@@ -217,8 +217,8 @@ def tool_asked(call: dict) -> str:
         there = Path(str(given.get("file_path") or "")).expanduser().is_file()
         asked = f"Write {path}: {'replaces file' if there else 'new file'}, {_lines(given.get('content'))}"
     elif name == "NotebookEdit":
-        asked = (f"NotebookEdit {path}: cell {given.get('cell_id') or given.get('cell_number') or 'new'}, "
-                 f"{given.get('edit_mode') or 'replace'}")
+        cell = next((given[key] for key in ("cell_id", "cell_number") if given.get(key) is not None), "new")
+        asked = f"NotebookEdit {path}: cell {cell}, {given.get('edit_mode') or 'replace'}"
     elif name == "WebFetch":
         asked = f"WebFetch: {given.get('url', '')}"
     elif name == "WebSearch":
