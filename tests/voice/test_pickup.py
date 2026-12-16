@@ -69,6 +69,10 @@ class ToolAsked(unittest.TestCase):
                          "Write ~/new.txt: new file, 1 line")
         self.assertEqual(self.asked("NotebookEdit", notebook_path=f"{home}/n.ipynb", cell_id="c3", edit_mode="insert",
                                     new_source="x"), "NotebookEdit ~/n.ipynb: cell c3, insert")
+        self.assertEqual(self.asked("NotebookEdit", notebook_path="/tmp/n.ipynb", cell_number=0),
+                         "NotebookEdit /tmp/n.ipynb: cell 0, replace")  # the first cell, not a new one
+        self.assertEqual(self.asked("NotebookEdit", notebook_path="/tmp/n.ipynb", edit_mode="insert"),
+                         "NotebookEdit /tmp/n.ipynb: cell new, insert")
         self.assertEqual(self.asked("Edit", file_path=f"{home}x/a.py", old_string="", new_string="a"),
                          f"Edit {home}x/a.py: 0 lines -> 1 line")  # only the home folder itself becomes ~
 

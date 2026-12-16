@@ -37,7 +37,7 @@ def typeable(text: str, raw: bool = False) -> str:
     return text.replace("\t", " ") if raw else text
 
 
-def home_short(path: object) -> str:
+def home_short(path: str | Path) -> str:
     """A path in full, with the home folder as ~ (only the folder itself: /home/u2 is not ~2)."""
     text, home = str(path), str(Path.home())
     return "~" + text[len(home):] if text == home or text.startswith(home + "/") else text
