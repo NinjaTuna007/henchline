@@ -211,8 +211,8 @@ def tool_asked(call: dict) -> str:
     elif name == "Edit":
         asked = f"Edit {path}: {_lines(given.get('old_string'))} -> {_lines(given.get('new_string'))}"
     elif name == "MultiEdit":
-        edits = given.get("edits")
-        asked = f"MultiEdit {path}: {len(edits) if isinstance(edits, list) else 0} edits"
+        edits = len(given["edits"]) if isinstance(given.get("edits"), list) else 0
+        asked = f"MultiEdit {path}: {edits} edit" + ("" if edits == 1 else "s")
     elif name == "Write":
         there = Path(str(given.get("file_path") or "")).expanduser().is_file()
         asked = f"Write {path}: {'replaces file' if there else 'new file'}, {_lines(given.get('content'))}"

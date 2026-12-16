@@ -61,6 +61,7 @@ class ToolAsked(unittest.TestCase):
                                     new_string="1\n2\n3\n4\n5"), "Edit ~/p/a.py: 3 lines -> 5 lines")
         self.assertEqual(self.asked("MultiEdit", file_path="/etc/x.conf", edits=[{}, {}]),
                          "MultiEdit /etc/x.conf: 2 edits")
+        self.assertEqual(self.asked("MultiEdit", file_path="/etc/x.conf", edits=[{}]), "MultiEdit /etc/x.conf: 1 edit")
         there = home / "there.txt"
         there.write_text("old")
         self.assertEqual(self.asked("Write", file_path=str(there), content="a\nb"),
