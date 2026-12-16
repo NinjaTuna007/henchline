@@ -2189,8 +2189,10 @@ class MainActivity : Activity() {
             }
         }
         val what = asking.optString("what")
+        val said = asking.optString("said")  // the agent's own words on what it runs; an older laptop sends none
         questionAsked = if (asking.isNull("asked")) null else asking.opt("asked")
         val title = if (permission) "Asks your permission" + (if (what.isEmpty()) "" else ": $what") +
+            (if (said.isEmpty()) "" else "\n$said") +
             "\nYour messages wait up to 10 minutes for your answer." +
             (if (asking.optBoolean("enter")) "\nYes picks the choice highlighted on its screen." else "")
         else if (questions != null)
