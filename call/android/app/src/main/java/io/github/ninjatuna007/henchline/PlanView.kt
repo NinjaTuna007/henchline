@@ -14,6 +14,24 @@ import android.widget.TextView
 import org.json.JSONArray
 import org.json.JSONObject
 
+/** Code on a rounded panel, in monospace, scrolled sideways rather than wrapped: a plan's code block, and the
+ *  command on the chat's permission card. Its text is the panel's one child, a TextView. */
+fun codeBlock(activity: Activity, text: String): HorizontalScrollView {
+    val density = activity.resources.displayMetrics.density
+    fun dp(v: Int) = (v * density).toInt()
+    return HorizontalScrollView(activity).apply {
+        background = GradientDrawable().apply {
+            setColor(activity.getColor(R.color.surface_high)); cornerRadius = 12 * density
+        }
+        isHorizontalScrollBarEnabled = false
+        addView(TextView(activity).apply {
+            this.text = text; typeface = Typeface.MONOSPACE; textSize = 12.5f
+            setTextColor(activity.getColor(R.color.text)); setLineSpacing(0f, 1.35f); setTextIsSelectable(true)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+        })
+    }
+}
+
 /**
  * The Plan tab (the design review, 2026-11-17: "not visually very appealing" before): a header card with the
  * plan's name, overview and progress; a steps card where done, in progress and to-do each look their own (done
@@ -231,15 +249,7 @@ class PlanView(private val activity: Activity) {
                 }
                 list.addView(box, wide(0, 8))
             }
-            "code" -> list.addView(HorizontalScrollView(activity).apply {
-                background = rounded(colour(R.color.surface_high), 12)
-                isHorizontalScrollBarEnabled = false
-                addView(TextView(activity).apply {
-                    text = b.optString("text"); typeface = Typeface.MONOSPACE; textSize = 12.5f
-                    setTextColor(colour(R.color.text)); setLineSpacing(0f, 1.35f); setTextIsSelectable(true)
-                    setPadding(dp(14), dp(12), dp(14), dp(12))
-                })
-            }, wide(4, 12))
+            "code" -> list.addView(codeBlock(activity, b.optString("text")), wide(4, 12))
             "diagram" -> list.addView(card().apply {
                 background = rounded(colour(R.color.surface), 12, 1, colour(R.color.surface_high))
                 setPadding(dp(14), dp(14), dp(14), dp(14))
