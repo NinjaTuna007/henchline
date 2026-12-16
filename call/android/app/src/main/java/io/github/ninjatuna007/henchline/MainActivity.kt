@@ -2150,6 +2150,9 @@ class MainActivity : Activity() {
 
     private var questionRow: View? = null
     private var questionTitle: TextView? = null
+    private var questionCode: android.widget.HorizontalScrollView? = null  // a permission's action (its "what")
+    private var questionSaid: TextView? = null  // the agent's own words on it
+    private var questionNote: TextView? = null  // how long messages wait, and what Yes presses
     private var questionChoices: LinearLayout? = null
     private var questionForm: ChoicesCard? = null
     private var answering = false
@@ -2174,6 +2177,15 @@ class MainActivity : Activity() {
             }
             questionTitle = TextView(this).apply { setTextColor(getColor(R.color.text)); textSize = 15f }
             card.addView(questionTitle)
+            questionCode = codeBlock(this, "")
+            card.addView(questionCode, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
+            questionSaid = TextView(this).apply { setTextColor(getColor(R.color.text)); textSize = 14f }
+            card.addView(questionSaid, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
+            questionNote = TextView(this).apply { setTextColor(getColor(R.color.muted)); textSize = 13f }
+            card.addView(questionNote, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
             questionChoices = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.END }
             card.addView(questionChoices, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
@@ -2191,19 +2203,30 @@ class MainActivity : Activity() {
         val what = asking.optString("what")
         val said = asking.optString("said")  // the agent's own words on what it runs; an older laptop sends none
         questionAsked = if (asking.isNull("asked")) null else asking.opt("asked")
-        val title = if (permission) "Asks your permission" + (if (what.isEmpty()) "" else ": $what") +
-            (if (said.isEmpty()) "" else "\n$said") +
-            "\nYour messages wait up to 10 minutes for your answer." +
-            (if (asking.optBoolean("enter")) "\nYes picks the choice highlighted on its screen." else "")
+        val title = if (permission) "Asks your permission"
         else if (questions != null)
             (if (questions.length() == 1) "Asks you" else "Asks you ${questions.length()} questions") +
             ". A message that only names a choice answers a single question; any other message goes to Claude " +
             "to chat about it instead."
         else "Waits for your answer to a question on ${HostPush.computerName(this)}'s screen. " +
             "Your messages wait up to 10 minutes for it."
-        if (questionTitle?.text?.toString() != title) {
+        // A permission's parts each on their own: the command in the code block, the agent's words under it, notes muted
+        val shownWhat = if (permission) what else ""
+        val shownSaid = if (permission) said else ""
+        val note = if (!permission) "" else "Your messages wait up to 10 minutes for your answer." +
+            (if (asking.optBoolean("enter")) "\nYes picks the choice highlighted on its screen." else "")
+        val code = questionCode!!.getChildAt(0) as TextView
+        if (questionTitle?.text?.toString() != title || code.text.toString() != shownWhat ||
+            questionSaid?.text?.toString() != shownSaid || questionNote?.text?.toString() != note) {
             questionTitle?.text = title
-            questionRow?.contentDescription = title
+            code.text = shownWhat
+            questionCode?.visibility = if (shownWhat.isEmpty()) View.GONE else View.VISIBLE
+            questionSaid?.text = shownSaid
+            questionSaid?.visibility = if (shownSaid.isEmpty()) View.GONE else View.VISIBLE
+            questionNote?.text = note
+            questionNote?.visibility = if (note.isEmpty()) View.GONE else View.VISIBLE
+            questionRow?.contentDescription = listOf(title, shownWhat, shownSaid, note).filter { it.isNotEmpty() }
+                .joinToString("\n")
         }
         val form = questionForm!!.view
         if (questions == null) {
