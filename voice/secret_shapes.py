@@ -12,7 +12,8 @@ SECRETS = [  # the shapes secrets usually come in, and what each becomes
                 r"|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]+)"),
      "[hidden]"),
     # a named one: `token=abc`, `password: abc`, and in JSON `"api_key":"abc"` (the quoted value alone)
-    (re.compile(r'(?i)\b(password|passwd|secret|token|api[_-]?key|access[_-]?key)("?\s*[:=]\s*)(?:"[^"]*"|\S+)'),
+    (re.compile(r'(?i)\b(password|passwd|secret|token|api[_-]?key|access[_-]?key)("?\s*[:=]\s*)'
+                r'(?:"(?:[^"\\]|\\.)*"|\S+)'),
      r"\1\2[hidden]"),
     (re.compile(r"\b(\w+://[^:/\s@]+:)[^@\s]+@"), r"\1[hidden]@"),  # a password in a URL
 ]

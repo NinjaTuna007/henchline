@@ -13,6 +13,7 @@ class Hidden(unittest.TestCase):
         self.assertEqual(hidden("key ghp_abcdefghijklmnopqrstuvwxyz0123 end"), "key [hidden] end")
         self.assertEqual(hidden("-----BEGIN RSA PRIVATE KEY-----\nAAA\n-----END RSA PRIVATE KEY-----"), "[hidden]")
         self.assertEqual(hidden('{"api_key":"k 1","n":2}'), '{"api_key":[hidden],"n":2}')  # JSON: the value alone
+        self.assertEqual(hidden(r'{"token":"a\"b c","n":2}'), '{"token":[hidden],"n":2}')  # an escaped quote in it
 
     def test_ordinary_text_is_left_alone(self):
         for text in ("normal text", "see https://example.com/a:b", "the token is ready"):
