@@ -46,13 +46,14 @@ PERMISSION = {"status": "waiting", "waitingFor": "permission prompt", "statusUpd
 MKDIR = {"type": "tool_use", "id": "a", "name": "Bash",
          "input": {"command": "mkdir -p out && cd out\nprintf 'hello\\nworld\\n' > greeting.txt\nls -la",
                    "description": "Make the out folder and a file in it"}}
-ROWS = {"type": "tool_use", "id": "c", "name": "Edit",
-        "input": {"file_path": "/tmp/hl-screens/cardproof/notes.txt", "old_string": "line one",
-                  "new_string": "\n".join(f"row {n}" for n in range(1, 41))}}
+HELLO = {"type": "tool_use", "id": "d", "name": "Write",  # logged while it waits (an Edit isn't: 2.1.345)
+         "input": {"file_path": "/tmp/hl-screens/cardproof/hello.txt", "content": "hello\nworld\n"}}
+COUNT = {"type": "tool_use", "id": "e", "name": "Bash", "input": {"command": "wc -l notes.txt"}}
 READ = {"type": "tool_use", "id": "b", "name": "Read", "input": {"file_path": "/home/u/notes.md"}}
 SCREENS = sandbox.REPO / "tests/fixtures/screens"
 BASH_SCREEN = (SCREENS / "claude-2.1.345-permission-bash-lines.txt").read_text()
 EDIT_SCREEN = (SCREENS / "claude-2.1.345-permission-long-edit.txt").read_text()  # its prompt fills the pane
+WRITE_SCREEN = (SCREENS / "claude-2.1.345-permission-write-below-bash.txt").read_text()  # COUNT ran above it
 
 
 class PermissionCard(unittest.TestCase):
@@ -75,8 +76,8 @@ class PermissionCard(unittest.TestCase):
                                               "enter": False})
 
     def test_a_file_by_its_name_on_the_screen(self):
-        self.assertEqual(self.card([ROWS, MKDIR], screen=EDIT_SCREEN),
-                         {"kind": "permission", "what": "Edit /tmp/hl-screens/cardproof/notes.txt: 1 line -> 40 lines",
+        self.assertEqual(self.card([HELLO, MKDIR], screen=WRITE_SCREEN),
+                         {"kind": "permission", "what": "Write /tmp/hl-screens/cardproof/hello.txt: new file, 2 lines",
                           "said": "", "asked": 7, "enter": False})
 
     def test_more_than_the_card_shows_is_for_the_laptop(self):
@@ -87,14 +88,15 @@ class PermissionCard(unittest.TestCase):
         self.assertEqual(self.card([]), {"kind": "dialog", "what": ""})
 
     def test_another_call_on_the_screen_is_for_the_laptop(self):
-        # Two run at once: the log's oldest isn't the one Claude asks about
-        self.assertEqual(self.card([MKDIR, ROWS], screen=EDIT_SCREEN), {"kind": "dialog", "what": ""})
+        # Two run at once: the log's oldest isn't the one Claude asks about (the Edit on screen, which 2.1.345
+        # doesn't log until it is answered)
+        self.assertEqual(self.card([MKDIR], screen=EDIT_SCREEN), {"kind": "dialog", "what": ""})
         self.assertEqual(self.card([MKDIR], screen=""), {"kind": "dialog", "what": ""})  # nothing read
 
     def test_a_command_above_the_prompt_is_not_the_one_asked(self):
-        # Shown earlier in the chat (a call already run), with another prompt up below the rule
-        history = "● Bash(mkdir -p out && cd out\n  ls -la)\n" + "─" * 120 + "\n Read file\n  notes.md\n"
-        self.assertEqual(self.card([MKDIR], screen=history), {"kind": "dialog", "what": ""})
+        # Shown earlier in the chat (a call already run), with the Write's prompt up below the rule
+        self.assertIn("Bash(wc -l notes.txt)", WRITE_SCREEN)
+        self.assertEqual(self.card([COUNT], screen=WRITE_SCREEN), {"kind": "dialog", "what": ""})
 
     def test_a_helpers_call_is_for_the_laptop(self):
         # A helper's own calls aren't in the chat's log: its parent's Agent call is all it shows

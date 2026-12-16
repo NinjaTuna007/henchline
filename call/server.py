@@ -3106,8 +3106,8 @@ def question_of(target: Speaker) -> dict | None:
 
 def _prompted_for(tab: Tab, calls: list[dict]) -> bool:
     """Is Claude's permission prompt about the oldest of its waiting tool calls (calls, oldest first)? Of several
-    run at once, another may be the one asked about, and Claude Code (2.1.345) logs a call only once it is
-    answered now and then (a long Edit), so the one on screen may not be in the log at all. A helper's own call
+    run at once, another may be the one asked about, and Claude Code 2.1.345 logs an Edit only once it is
+    answered, so a waiting Edit is never in the log: the one on screen may not be there at all. A helper's own call
     (inside an Agent or Task call) isn't in this log either: never taken. In a tmux pane, the prompt (below its
     top rule, or the whole screen when it fills it) must show the command's first line or the file's name;
     Claude wraps long lines and marks a command's lines with │, so those and spacing are left out of the

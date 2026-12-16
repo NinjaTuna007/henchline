@@ -42,6 +42,7 @@ class WhereTheWordsAre(unittest.TestCase):
             ("claude-2.1.332-trust", PHONE, InBox.QUESTION_UP),
             ("claude-2.1.345-permission-bash-lines", PHONE, InBox.QUESTION_UP),
             ("claude-2.1.345-permission-long-edit", PHONE, InBox.QUESTION_UP),  # its prompt fills the pane
+            ("claude-2.1.345-permission-write-below-bash", PHONE, InBox.QUESTION_UP),
             # Words sent while the agent works: each draws them queued outside its box, so they have left it
             ("claude-2.1.332-sent-while-working", QUEUED, InBox.LEFT),  # "Press up to edit queued messages"
             ("codex-0.144.6-sent-while-working", QUEUED, InBox.LEFT),  # "Messages to be submitted after next tool call"
