@@ -199,32 +199,33 @@ def _lines(text: object) -> str:
 
 def tool_asked(call: dict) -> str:
     """What a tool call will do, in full, for the user to allow or refuse it from the phone: a command with all
-    its lines, a file's whole path and how much changes, a fetch's address. Secrets hidden (hidden()). "" for a
-    helper's call (Agent, Task): the helper's own calls, the ones it may be asking about, are not in this log."""
+    its lines, a file's whole path and how much changes, a fetch's address, any other tool's whole input. The
+    tool's name is not in it (the card names the tool apart). Secrets hidden (hidden()). "" for a helper's call
+    (Agent, Task): the helper's own calls, the ones it may be asking about, are not in this log."""
     name = str(call.get("name", ""))
     if name in ("Agent", "Task"):
         return ""
     given = _input(call)
     path = home_short(str(given.get("file_path") or given.get("notebook_path") or ""))
     if name in COMMAND_TOOLS:
-        asked = f"{name}: {given.get('command', '')}"
+        asked = str(given.get("command", ""))
     elif name == "Edit":
-        asked = f"Edit {path}: {_lines(given.get('old_string'))} -> {_lines(given.get('new_string'))}"
+        asked = f"{path}: {_lines(given.get('old_string'))} -> {_lines(given.get('new_string'))}"
     elif name == "MultiEdit":
-        edits = len(given["edits"]) if isinstance(given.get("edits"), list) else 0
-        asked = f"MultiEdit {path}: {edits} edit" + ("" if edits == 1 else "s")
+        count = len(given["edits"]) if isinstance(given.get("edits"), list) else 0
+        asked = f"{path}: " + (f"{count} edit" if count == 1 else f"{count} edits")
     elif name == "Write":
         there = Path(str(given.get("file_path") or "")).expanduser().is_file()
-        asked = f"Write {path}: {'replaces file' if there else 'new file'}, {_lines(given.get('content'))}"
+        asked = f"{path}: {'replaces file' if there else 'new file'}, {_lines(given.get('content'))}"
     elif name == "NotebookEdit":
         cell = next((given[key] for key in ("cell_id", "cell_number") if given.get(key) is not None), "new")
-        asked = f"NotebookEdit {path}: cell {cell}, {given.get('edit_mode') or 'replace'}"
+        asked = f"{path}: cell {cell}, {given.get('edit_mode') or 'replace'}"
     elif name == "WebFetch":
-        asked = f"WebFetch: {given.get('url', '')}"
+        asked = str(given.get("url", ""))
     elif name == "WebSearch":
-        asked = f"WebSearch: {given.get('query', '')}"
+        asked = str(given.get("query", ""))
     else:
-        asked = f"{name}: {json.dumps(given, ensure_ascii=False, separators=(',', ':'))}"
+        asked = json.dumps(given, ensure_ascii=False, separators=(",", ":"))
     return hidden(asked)
 
 

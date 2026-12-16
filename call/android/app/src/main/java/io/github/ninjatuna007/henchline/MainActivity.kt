@@ -2203,7 +2203,18 @@ class MainActivity : Activity() {
         val what = asking.optString("what")
         val said = asking.optString("said")  // the agent's own words on what it runs; an older laptop sends none
         questionAsked = if (asking.isNull("asked")) null else asking.opt("asked")
-        val title = if (permission) "Asks your permission"
+        // The tool in the header, the action alone in the code block; an older laptop names no tool (and its
+        // "what" starts with it), so its header stays plain
+        val tool = asking.optString("tool")
+        val title = if (permission) "Asks your permission" + when (tool) {
+            "" -> ""
+            "Bash", "PowerShell" -> " to run $tool"
+            "Edit", "MultiEdit", "NotebookEdit" -> " to edit"
+            "Write" -> " to write a file"
+            "WebFetch" -> " to fetch"
+            "WebSearch" -> " to search the web"
+            else -> " to use $tool"
+        }
         else if (questions != null)
             (if (questions.length() == 1) "Asks you" else "Asks you ${questions.length()} questions") +
             ". A message that only names a choice answers a single question; any other message goes to Claude " +

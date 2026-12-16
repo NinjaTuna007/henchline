@@ -52,30 +52,30 @@ class ToolAsked(unittest.TestCase):
     def test_a_command_in_full_with_its_secrets_hidden(self):
         command = "export GH=ghp_abcdefghijklmnopqrstuvwxyz0123\ncurl -d token=s3cr3t https://x.org\nls"
         self.assertEqual(self.asked("Bash", command=command, description="Upload"),
-                         "Bash: export GH=[hidden]\ncurl -d token=[hidden] https://x.org\nls")
-        self.assertEqual(self.asked("PowerShell", command="Remove-Item x"), "PowerShell: Remove-Item x")
+                         "export GH=[hidden]\ncurl -d token=[hidden] https://x.org\nls")
+        self.assertEqual(self.asked("PowerShell", command="Remove-Item x"), "Remove-Item x")
 
     def test_files_by_their_whole_path_and_how_much_changes(self):
         home = Path.home()
         self.assertEqual(self.asked("Edit", file_path=f"{home}/p/a.py", old_string="a\nb\nc",
-                                    new_string="1\n2\n3\n4\n5"), "Edit ~/p/a.py: 3 lines -> 5 lines")
+                                    new_string="1\n2\n3\n4\n5"), "~/p/a.py: 3 lines -> 5 lines")
         self.assertEqual(self.asked("MultiEdit", file_path="/etc/x.conf", edits=[{}, {}]),
-                         "MultiEdit /etc/x.conf: 2 edits")
-        self.assertEqual(self.asked("MultiEdit", file_path="/etc/x.conf", edits=[{}]), "MultiEdit /etc/x.conf: 1 edit")
+                         "/etc/x.conf: 2 edits")
+        self.assertEqual(self.asked("MultiEdit", file_path="/etc/x.conf", edits=[{}]), "/etc/x.conf: 1 edit")
         there = home / "there.txt"
         there.write_text("old")
         self.assertEqual(self.asked("Write", file_path=str(there), content="a\nb"),
-                         "Write ~/there.txt: replaces file, 2 lines")
+                         "~/there.txt: replaces file, 2 lines")
         self.assertEqual(self.asked("Write", file_path=f"{home}/new.txt", content="a"),
-                         "Write ~/new.txt: new file, 1 line")
+                         "~/new.txt: new file, 1 line")
         self.assertEqual(self.asked("NotebookEdit", notebook_path=f"{home}/n.ipynb", cell_id="c3", edit_mode="insert",
-                                    new_source="x"), "NotebookEdit ~/n.ipynb: cell c3, insert")
+                                    new_source="x"), "~/n.ipynb: cell c3, insert")
         self.assertEqual(self.asked("NotebookEdit", notebook_path="/tmp/n.ipynb", cell_number=0),
-                         "NotebookEdit /tmp/n.ipynb: cell 0, replace")  # the first cell, not a new one
+                         "/tmp/n.ipynb: cell 0, replace")  # the first cell, not a new one
         self.assertEqual(self.asked("NotebookEdit", notebook_path="/tmp/n.ipynb", edit_mode="insert"),
-                         "NotebookEdit /tmp/n.ipynb: cell new, insert")
+                         "/tmp/n.ipynb: cell new, insert")
         self.assertEqual(self.asked("Edit", file_path=f"{home}x/a.py", old_string="", new_string="a"),
-                         f"Edit {home}x/a.py: 0 lines -> 1 line")  # only the home folder itself becomes ~
+                         f"{home}x/a.py: 0 lines -> 1 line")  # only the home folder itself becomes ~
 
     def test_a_helpers_call_is_not_worded(self):  # its own calls, the ones it asks about, aren't in this log
         self.assertEqual(self.asked("Agent", prompt="x", description="Look"), "")
@@ -100,10 +100,10 @@ class ToolAsked(unittest.TestCase):
 
     def test_the_web_and_other_tools(self):
         self.assertEqual(self.asked("WebFetch", url="https://bob:pw@x.org/a", prompt="sum"),
-                         "WebFetch: https://bob:[hidden]@x.org/a")
-        self.assertEqual(self.asked("WebSearch", query="weather"), "WebSearch: weather")
+                         "https://bob:[hidden]@x.org/a")
+        self.assertEqual(self.asked("WebSearch", query="weather"), "weather")
         self.assertEqual(self.asked("mcp__db__query", sql="select 1", api_key="k1"),
-                         'mcp__db__query: {"sql":"select 1","api_key":[hidden]}')
+                         '{"sql":"select 1","api_key":[hidden]}')
 
 
 class ClaudeTook(unittest.TestCase):
