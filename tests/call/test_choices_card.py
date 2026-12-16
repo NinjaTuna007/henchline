@@ -71,13 +71,15 @@ class PermissionCard(unittest.TestCase):
         return card
 
     def test_the_whole_command_and_what_the_agent_said_it_does(self):
-        self.assertEqual(self.card([MKDIR]), {"kind": "permission", "what": "Bash: " + MKDIR["input"]["command"],
+        self.assertEqual(self.card([MKDIR]), {"kind": "permission", "tool": "Bash",
+                                              "what": MKDIR["input"]["command"],
                                               "said": "Make the out folder and a file in it", "asked": 7,
                                               "enter": False})
 
     def test_a_file_by_its_name_on_the_screen(self):
         self.assertEqual(self.card([HELLO, MKDIR], screen=WRITE_SCREEN),
-                         {"kind": "permission", "what": "Write /tmp/hl-screens/cardproof/hello.txt: new file, 2 lines",
+                         {"kind": "permission", "tool": "Write",
+                          "what": "/tmp/hl-screens/cardproof/hello.txt: new file, 2 lines",
                           "said": "", "asked": 7, "enter": False})
 
     def test_more_than_the_card_shows_is_for_the_laptop(self):

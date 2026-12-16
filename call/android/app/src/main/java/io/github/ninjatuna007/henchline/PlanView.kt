@@ -24,6 +24,7 @@ fun codeBlock(activity: Activity, text: String): HorizontalScrollView {
             setColor(activity.getColor(R.color.surface_high)); cornerRadius = 12 * density
         }
         isHorizontalScrollBarEnabled = false
+        isHorizontalFadingEdgeEnabled = true; setFadingEdgeLength(dp(24))  // a line wider than the panel fades out
         addView(TextView(activity).apply {
             this.text = text; typeface = Typeface.MONOSPACE; textSize = 12.5f
             setTextColor(activity.getColor(R.color.text)); setLineSpacing(0f, 1.35f); setTextIsSelectable(true)

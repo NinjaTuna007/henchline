@@ -3077,9 +3077,9 @@ def question_of(target: Speaker) -> dict | None:
     "questions": the choices' questions (choices.claude_choices), "asked": which question (its record's
     statusUpdatedAt, sent back with the answer), "enter": true in a Cursor terminal, where Yes is Enter on the
     highlighted choice and questions with several picks are answered on the laptop}. None when it asks nothing.
-    A permission's "what" is the whole action (pickup.tool_asked), "said" the agent's own description of a command
-    ("" if none); "dialog" instead when the action is longer than the card shows (pickup.ASKED_MOST) or the log's
-    waiting call can't be told to be the one on the screen."""
+    A permission's "tool" is the tool's name, "what" the whole action without it (pickup.tool_asked), "said" the
+    agent's own description of a command ("" if none); "dialog" instead when the action is longer than our cap
+    (pickup.ASKED_MOST) or the log's waiting call can't be told to be the one on the screen."""
     if target.in_editor or not target.tab:
         return None
     from voice import resume
@@ -3100,7 +3100,8 @@ def question_of(target: Speaker) -> dict | None:
     what = pickup.tool_asked(calls[0]) if calls else ""
     if not what or len(what) > pickup.ASKED_MOST or not _prompted_for(target.tab, calls):
         return {"kind": "dialog", "what": ""}
-    return {"kind": "permission", "what": what, "said": pickup.tool_said(calls[0]),
+    return {"kind": "permission", "tool": str(calls[0].get("name", "")), "what": what,
+            "said": pickup.tool_said(calls[0]),
             "asked": record.get("statusUpdatedAt"), "enter": in_cursor}
 
 
