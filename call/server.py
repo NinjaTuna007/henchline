@@ -72,7 +72,6 @@ from call.auth import SIGNED  # noqa: E402  (a name only: the signed API itself 
 from voice import chains, commands, cursor_cli, files, grok_acp, minions, permissions, pickup, plans, reminders, snaps, spool, screenshot, subagents, usage, voices, workflows  # noqa: E402
 from voice.agents import AGENT_VOICES, DEFAULT_VOICE  # noqa: E402
 from voice.delivery import Refusal  # noqa: E402
-from voice.secret_shapes import hidden  # noqa: E402
 from voice.state import LAPTOP_AUDIO_PATH  # noqa: E402  (bound of the phone audio's path here, for ear_cut)
 from voice.desktop import Tab, current as desktop, cursor_bridge, tmux  # noqa: E402
 from voice.launchers import read_launchers  # noqa: E402
@@ -3097,24 +3096,27 @@ def question_of(target: Speaker) -> dict | None:
             return {"kind": "choices", "questions": questions, "asked": record.get("statusUpdatedAt"),
                     "enter": in_cursor}
         return {"kind": "dialog", "what": ""}
-    calls = pickup._waiting_calls(str(record.get("sessionId") or ""))  # read once: the card and its check agree
+    calls = pickup.claude_waiting_calls(str(record.get("sessionId") or ""))  # read once: card and check agree
     what = pickup.tool_asked(calls[0]) if calls else ""
     if not what or len(what) > pickup.ASKED_MOST or not _prompted_for(target.tab, calls):
         return {"kind": "dialog", "what": ""}
-    given = calls[0].get("input") if isinstance(calls[0].get("input"), dict) else {}
-    said = given.get("description") if calls[0].get("name") in ("Bash", "PowerShell") else ""
-    return {"kind": "permission", "what": what, "said": hidden(" ".join(str(said or "").split())),
+    return {"kind": "permission", "what": what, "said": pickup.tool_said(calls[0]),
             "asked": record.get("statusUpdatedAt"), "enter": in_cursor}
 
 
 def _prompted_for(tab: Tab, calls: list[dict]) -> bool:
     """Is Claude's permission prompt about the oldest of its waiting tool calls (calls, oldest first)? Of several
-    run at once, another may be the one asked about. A tmux pane must show the command's first line (or the
-    file's name) on its screen; Claude wraps long lines, so spacing is left out of the comparison. A tool whose
-    prompt shows nothing known, or a terminal whose screen can't be read here, is taken only as the one call
-    waiting."""
-    given = calls[0].get("input") if isinstance(calls[0].get("input"), dict) else {}
-    if calls[0].get("name") in ("Bash", "PowerShell"):
+    run at once, another may be the one asked about, and Claude Code (2.1.345) logs a call only once it is
+    answered now and then (a long Edit), so the one on screen may not be in the log at all. A helper's own call
+    (inside an Agent or Task call) isn't in this log either: never taken. In a tmux pane, the prompt (below its
+    top rule, or the whole screen when it fills it) must show the command's first line or the file's name;
+    Claude wraps long lines and marks a command's lines with │, so those and spacing are left out of the
+    comparison. A tool whose prompt shows nothing known, or a terminal whose screen can't be read here, is taken
+    only as the one call waiting."""
+    name, given = calls[0].get("name"), pickup._input(calls[0])
+    if name in ("Agent", "Task"):
+        return False
+    if name in pickup.COMMAND_TOOLS:
         first = next((line for line in str(given.get("command", "")).splitlines() if line.strip()), "")
         sign = "".join(first.split())[:40]
     else:
@@ -3122,7 +3124,10 @@ def _prompted_for(tab: Tab, calls: list[dict]) -> bool:
         sign = "".join(Path(path).name.split()) if isinstance(path, str) and path else ""
     if not sign or tab.owner != tmux.OWNER:
         return len(calls) == 1
-    return sign in "".join(tmux.out("capture-pane", "-p", "-t", tab.address).split())
+    lines = tmux.out("capture-pane", "-p", "-t", tab.address).splitlines()
+    rules = [i for i, line in enumerate(lines) if len(line.strip()) >= 20 and not line.strip().strip("─")]
+    prompt = lines[rules[-1] + 1:] if rules else lines
+    return sign in "".join("".join(prompt).replace("│", "").split())
 
 
 async def chat_answer(request: web.Request) -> web.Response:

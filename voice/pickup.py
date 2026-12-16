@@ -157,10 +157,17 @@ def took(agent: str, session: str, words: str, since: float | None = None) -> fl
     return None
 
 
+COMMAND_TOOLS = ("Bash", "PowerShell")  # the tools that run a command line
 TOOL_WORDS = {"Read": "reading", "Edit": "editing", "Write": "writing", "MultiEdit": "editing",
               "NotebookEdit": "editing", "Grep": "searching", "Glob": "looking for files",
               "WebFetch": "reading the web", "WebSearch": "searching the web", "Agent": "working with a helper",
               "Task": "working with a helper", "Skill": "using a skill", "TodoWrite": "planning"}
+
+
+def _input(call: dict) -> dict:
+    """A tool call's input: {} when the log's is missing or not an object."""
+    given = call.get("input")
+    return given if isinstance(given, dict) else {}
 
 
 def tool_label(call: dict) -> str:
@@ -168,8 +175,8 @@ def tool_label(call: dict) -> str:
     else the tool's verb and the file's name ("editing routing.py"). Never the command itself, nor a path's
     folders: the phone shows it as it is."""
     name = str(call.get("name", ""))
-    given = call.get("input") if isinstance(call.get("input"), dict) else {}
-    if name in ("Bash", "PowerShell"):
+    given = _input(call)
+    if name in COMMAND_TOOLS:
         words = str(given.get("description") or "running a command")
     else:
         words = TOOL_WORDS.get(name, f"using {name}" if re.fullmatch(r"[A-Za-z_]{1,30}", name) else "using a tool")
@@ -189,26 +196,28 @@ def _home_short(path: object) -> str:
     return "~" + text[len(home):] if text == home or text.startswith(home + "/") else text
 
 
-def _lines(text: object) -> int:
-    return len(str(text or "").splitlines())
+def _lines(text: object) -> str:
+    """How many lines: "1 line", "3 lines"."""
+    count = len(str(text or "").splitlines())
+    return f"{count} line" if count == 1 else f"{count} lines"
 
 
 def tool_asked(call: dict) -> str:
     """What a tool call will do, in full, for the user to allow or refuse it from the phone: a command with all
     its lines, a file's whole path and how much changes, a fetch's address. Secrets hidden (hidden())."""
     name = str(call.get("name", ""))
-    given = call.get("input") if isinstance(call.get("input"), dict) else {}
+    given = _input(call)
     path = _home_short(given.get("file_path") or given.get("notebook_path") or "")
-    if name in ("Bash", "PowerShell"):
+    if name in COMMAND_TOOLS:
         asked = f"{name}: {given.get('command', '')}"
     elif name == "Edit":
-        asked = f"Edit {path}: {_lines(given.get('old_string'))} lines -> {_lines(given.get('new_string'))} lines"
+        asked = f"Edit {path}: {_lines(given.get('old_string'))} -> {_lines(given.get('new_string'))}"
     elif name == "MultiEdit":
         edits = given.get("edits")
         asked = f"MultiEdit {path}: {len(edits) if isinstance(edits, list) else 0} edits"
     elif name == "Write":
         there = Path(str(given.get("file_path") or "")).expanduser().is_file()
-        asked = f"Write {path}: {'replaces file' if there else 'new file'}, {_lines(given.get('content'))} lines"
+        asked = f"Write {path}: {'replaces file' if there else 'new file'}, {_lines(given.get('content'))}"
     elif name == "NotebookEdit":
         asked = (f"NotebookEdit {path}: cell {given.get('cell_id') or given.get('cell_number') or 'new'}, "
                  f"{given.get('edit_mode') or 'replace'}")
@@ -221,7 +230,14 @@ def tool_asked(call: dict) -> str:
     return hidden(asked)
 
 
-def _waiting_calls(uuid: str, home: Path | None = None) -> list[dict]:
+def tool_said(call: dict) -> str:
+    """A command's own description, as the agent wrote it (spacing collapsed, secrets hidden); "" for other tools
+    or none given."""
+    said = _input(call).get("description") if call.get("name") in COMMAND_TOOLS else ""
+    return hidden(" ".join(str(said or "").split()))
+
+
+def claude_waiting_calls(uuid: str, home: Path | None = None) -> list[dict]:
     """The tool calls of Claude Code's latest turn in that chat still without a result, oldest first (of several
     called at once, the first waits on its answer first). Empty when the log has none near its end."""
     for log_file in ((home or Path.home()) / ".claude/projects").glob(f"*/{uuid}.jsonl"):
@@ -245,10 +261,10 @@ def _waiting_calls(uuid: str, home: Path | None = None) -> list[dict]:
     return []
 
 
-def claude_last_tool(uuid: str, home: Path | None = None, full: bool = False) -> str:
-    """What Claude Code is asking to do in that chat, in tool_label's words (full: tool_asked's): the oldest tool
-    call of its latest turn still without a result. Empty when the log has none near its end."""
-    waiting = _waiting_calls(uuid, home)
+def claude_last_tool(uuid: str, home: Path | None = None) -> str:
+    """What Claude Code is asking to do in that chat, in tool_label's words: the oldest tool call of its latest
+    turn still without a result. Empty when the log has none near its end."""
+    waiting = claude_waiting_calls(uuid, home)
     if not waiting:
         return ""
-    return tool_asked(waiting[0]) if full else tool_label(waiting[0])
+    return tool_label(waiting[0])

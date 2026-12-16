@@ -42,28 +42,26 @@ class TheCard(unittest.TestCase):
 
 
 PERMISSION = {"status": "waiting", "waitingFor": "permission prompt", "statusUpdatedAt": 7, "sessionId": "abc"}
-PUSH = {"type": "tool_use", "id": "a", "name": "Bash",
-        "input": {"command": "git push --force origin main\nrm -rf build", "description": "Push  it"}}
+# The calls behind the real screens in tests/fixtures/screens (Claude Code 2.1.345, a 120x50 tmux pane)
+MKDIR = {"type": "tool_use", "id": "a", "name": "Bash",
+         "input": {"command": "mkdir -p out && cd out\nprintf 'hello\\nworld\\n' > greeting.txt\nls -la",
+                   "description": "Make the out folder and a file in it"}}
+ROWS = {"type": "tool_use", "id": "c", "name": "Edit",
+        "input": {"file_path": "/tmp/hl-screens/cardproof/notes.txt", "old_string": "line one",
+                  "new_string": "\n".join(f"row {n}" for n in range(1, 41))}}
 READ = {"type": "tool_use", "id": "b", "name": "Read", "input": {"file_path": "/home/u/notes.md"}}
-SCREEN = """ Bash command
-
-   git push --force origin
-   main
-   rm -rf build
-   Push it
-
- Do you want to proceed?
- > 1. Yes
-"""
+SCREENS = sandbox.REPO / "tests/fixtures/screens"
+BASH_SCREEN = (SCREENS / "claude-2.1.345-permission-bash-lines.txt").read_text()
+EDIT_SCREEN = (SCREENS / "claude-2.1.345-permission-long-edit.txt").read_text()  # its prompt fills the pane
 
 
 class PermissionCard(unittest.TestCase):
-    def card(self, calls, tab=Tab("tmux", "%1"), screen=SCREEN):
+    def card(self, calls, tab=Tab("tmux", "%1"), screen=BASH_SCREEN):
         speaker = Speaker("claude-q", "claude", "x", tab)
         with mock.patch.object(server.routing, "claude_pid", return_value=4242), \
                 mock.patch("voice.resume.claude_session", return_value=PERMISSION), \
                 mock.patch("voice.resume.claude_waiting", return_value="permission prompt"), \
-                mock.patch.object(server.pickup, "_waiting_calls", return_value=calls) as read, \
+                mock.patch.object(server.pickup, "claude_waiting_calls", return_value=calls) as read, \
                 mock.patch.object(server.tmux, "out", return_value=screen) as shown:
             card = server.question_of(speaker)
         read.assert_called_once_with("abc")
@@ -72,34 +70,43 @@ class PermissionCard(unittest.TestCase):
         return card
 
     def test_the_whole_command_and_what_the_agent_said_it_does(self):
-        self.assertEqual(self.card([PUSH]), {"kind": "permission",
-                                             "what": "Bash: git push --force origin main\nrm -rf build",
-                                             "said": "Push it", "asked": 7, "enter": False})
+        self.assertEqual(self.card([MKDIR]), {"kind": "permission", "what": "Bash: " + MKDIR["input"]["command"],
+                                              "said": "Make the out folder and a file in it", "asked": 7,
+                                              "enter": False})
 
     def test_a_file_by_its_name_on_the_screen(self):
-        edit = {"type": "tool_use", "id": "c", "name": "Edit",
-                "input": {"file_path": "/srv/app/routing.py", "old_string": "a", "new_string": "b\nc"}}
-        self.assertEqual(self.card([edit, PUSH], screen=" Edit file\n  routing.py\n Do you want to make this edit?"),
-                         {"kind": "permission", "what": "Edit /srv/app/routing.py: 1 lines -> 2 lines", "said": "",
-                          "asked": 7, "enter": False})
+        self.assertEqual(self.card([ROWS, MKDIR], screen=EDIT_SCREEN),
+                         {"kind": "permission", "what": "Edit /tmp/hl-screens/cardproof/notes.txt: 1 line -> 40 lines",
+                          "said": "", "asked": 7, "enter": False})
 
     def test_more_than_the_card_shows_is_for_the_laptop(self):
-        long = dict(PUSH, input={"command": "echo " + "x" * server.pickup.ASKED_MOST})
-        self.assertEqual(self.card([long], screen="echo" + "x" * 50), {"kind": "dialog", "what": ""})
+        long = dict(MKDIR, input={"command": "mkdir -p out && cd out " + "x" * server.pickup.ASKED_MOST})
+        self.assertEqual(self.card([long]), {"kind": "dialog", "what": ""})
 
     def test_no_waiting_call_is_for_the_laptop(self):
         self.assertEqual(self.card([]), {"kind": "dialog", "what": ""})
 
     def test_another_call_on_the_screen_is_for_the_laptop(self):
         # Two run at once: the log's oldest isn't the one Claude asks about
-        self.assertEqual(self.card([PUSH, READ], screen=" Read file\n  notes.md\n Do you want to proceed?"),
+        self.assertEqual(self.card([MKDIR, ROWS], screen=EDIT_SCREEN), {"kind": "dialog", "what": ""})
+        self.assertEqual(self.card([MKDIR], screen=""), {"kind": "dialog", "what": ""})  # nothing read
+
+    def test_a_command_above_the_prompt_is_not_the_one_asked(self):
+        # Shown earlier in the chat (a call already run), with another prompt up below the rule
+        history = "● Bash(mkdir -p out && cd out\n  ls -la)\n" + "─" * 120 + "\n Read file\n  notes.md\n"
+        self.assertEqual(self.card([MKDIR], screen=history), {"kind": "dialog", "what": ""})
+
+    def test_a_helpers_call_is_for_the_laptop(self):
+        # A helper's own calls aren't in the chat's log: its parent's Agent call is all it shows
+        helper = {"type": "tool_use", "id": "h", "name": "Agent", "input": {"prompt": "x", "description": "Look"}}
+        self.assertEqual(self.card([helper]), {"kind": "dialog", "what": ""})
+        self.assertEqual(self.card([dict(helper, name="Task")], tab=Tab("cursor-term", "1/1")),
                          {"kind": "dialog", "what": ""})
-        self.assertEqual(self.card([PUSH], screen=""), {"kind": "dialog", "what": ""})  # nothing read
 
     def test_a_screen_not_read_here_takes_only_a_lone_call(self):
         cursor = Tab("cursor-term", "1/1")
-        self.assertEqual(self.card([PUSH], tab=cursor)["kind"], "permission")
-        self.assertEqual(self.card([PUSH, READ], tab=cursor), {"kind": "dialog", "what": ""})
+        self.assertEqual(self.card([MKDIR], tab=cursor)["kind"], "permission")
+        self.assertEqual(self.card([MKDIR, READ], tab=cursor), {"kind": "dialog", "what": ""})
 
 
 class TextedWhileAway(unittest.IsolatedAsyncioTestCase):

@@ -44,13 +44,6 @@ class ClaudeLastTool(unittest.TestCase):
         self.assertEqual(pickup.claude_last_tool("abc", self.home), "")
         self.assertEqual(pickup.claude_last_tool("nope", self.home), "")
 
-    def test_full_the_whole_action(self):
-        prompt = {"type": "user", "message": {"content": "go"}}
-        self.write(prompt, self.use("c", "Bash", {"command": "git push\nrm -rf x", "description": "Push"}))
-        self.assertEqual(pickup.claude_last_tool("abc", self.home, full=True), "Bash: git push\nrm -rf x")
-        self.assertEqual(pickup.claude_last_tool("abc", self.home), "Push")
-        self.assertEqual(pickup.claude_last_tool("nope", self.home, full=True), "")
-
 
 class ToolAsked(unittest.TestCase):
     def asked(self, name, **given):
@@ -73,11 +66,19 @@ class ToolAsked(unittest.TestCase):
         self.assertEqual(self.asked("Write", file_path=str(there), content="a\nb"),
                          "Write ~/there.txt: replaces file, 2 lines")
         self.assertEqual(self.asked("Write", file_path=f"{home}/new.txt", content="a"),
-                         "Write ~/new.txt: new file, 1 lines")
+                         "Write ~/new.txt: new file, 1 line")
         self.assertEqual(self.asked("NotebookEdit", notebook_path=f"{home}/n.ipynb", cell_id="c3", edit_mode="insert",
                                     new_source="x"), "NotebookEdit ~/n.ipynb: cell c3, insert")
         self.assertEqual(self.asked("Edit", file_path=f"{home}x/a.py", old_string="", new_string="a"),
-                         f"Edit {home}x/a.py: 0 lines -> 1 lines")  # only the home folder itself becomes ~
+                         f"Edit {home}x/a.py: 0 lines -> 1 line")  # only the home folder itself becomes ~
+
+    def test_what_the_agent_said_a_command_does(self):
+        self.assertEqual(pickup.tool_said({"name": "Bash", "input": {"command": "x", "description": "Run\n  tests"}}),
+                         "Run tests")
+        self.assertEqual(pickup.tool_said({"name": "Bash", "input": {"description": "use token=abc"}}),
+                         "use token=[hidden]")
+        self.assertEqual(pickup.tool_said({"name": "Bash", "input": {"command": "ls"}}), "")
+        self.assertEqual(pickup.tool_said({"name": "Edit", "input": {"description": "x"}}), "")
 
     def test_the_web_and_other_tools(self):
         self.assertEqual(self.asked("WebFetch", url="https://bob:pw@x.org/a", prompt="sum"),
