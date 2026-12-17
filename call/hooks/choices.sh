@@ -6,20 +6,20 @@
 # never blocks the tool or prints anything to Claude Code.
 [ -n "$HENCHLINE_USAGE_PROBE" ] && exit 0  # Henchline's hidden Claude reading /usage: not a chat
 "$HOME/.local/share/henchline/venv/bin/python3" -E -s -c '
-import json, os, re, sys, time
+import json, re, sys, time
 sys.path.insert(0, sys.argv[1])
-from voice.state import CLAUDE_CHOICES
+from voice.state import CLAUDE_CHOICES, write_json
 asked = json.load(sys.stdin)
 session = str(asked.get("session_id", ""))
 questions = (asked.get("tool_input") or {}).get("questions")
 if asked.get("tool_name") == "AskUserQuestion" and re.fullmatch(r"[0-9a-f-]{36}", session) and questions:
-    CLAUDE_CHOICES.mkdir(parents=True, exist_ok=True)
-    for old in CLAUDE_CHOICES.glob("*.json"):
-        if time.time() - old.stat().st_mtime > 86400:
-            old.unlink(missing_ok=True)
-    aside = CLAUDE_CHOICES / f".{session}.{os.getpid()}"
-    aside.write_text(json.dumps({"questions": questions, "at": round(time.time() * 1000)}))
-    os.chmod(aside, 0o600)
-    aside.replace(CLAUDE_CHOICES / f"{session}.json")
+    write_json(CLAUDE_CHOICES / f"{session}.json", {"questions": questions, "at": round(time.time() * 1000)},
+               private=True)
+    for old in CLAUDE_CHOICES.glob("*.json"):  # after the write: a hook of another session may unlink one meanwhile
+        try:
+            if time.time() - old.stat().st_mtime > 86400:
+                old.unlink(missing_ok=True)
+        except FileNotFoundError:
+            pass
 ' "$(dirname "$(dirname "$(dirname "$(readlink -f "$0")")")")" >/dev/null 2>&1
 exit 0
