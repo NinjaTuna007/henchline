@@ -259,8 +259,8 @@ def claude_hooked_call(session: str, since_ms: int) -> dict | None:
     """The call that Claude session's permission prompt asks about, as its PermissionRequest hook kept it
     (call/hooks/permission.sh): {"name", "input", "agent_id", "agent_type"} (a helper's call: its id and type).
     None when the hook kept none for a prompt up since since_ms (its record's statusUpdatedAt): one written up to
-    _HOOK_LEAD_MS before that, or any time after, is taken. A later write may be a prompt queued behind this one or
-    a stale one; the screen check (call/server.py _prompted_for) is what catches a call that isn't on screen."""
+    _HOOK_LEAD_MS before that, or any time after, is taken. A later write may be a prompt queued behind this one;
+    the screen check (call/server.py _prompted_for) is what catches a call that isn't on screen."""
     kept = read_json(CLAUDE_PERMISSIONS / f"{session}.json")
     at = kept.get("at") if isinstance(kept, dict) else None
     if not isinstance(at, (int, float)) or at < since_ms - _HOOK_LEAD_MS:
