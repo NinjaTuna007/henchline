@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Add or remove Henchline's Claude Code hooks in ~/.claude/settings.json (install.sh call does this):
-call/hooks/mirror.py for a call's chat, and call/hooks/choices.sh, which keeps Claude's multiple-choice questions
-for the phone.
+call/hooks/mirror.py for a call's chat, call/hooks/choices.sh, which keeps Claude's multiple-choice questions
+for the phone, and call/hooks/permission.sh, which keeps the call its permission prompt asks about.
 
     call/hooks/claude_hooks.py add | remove
 
@@ -14,10 +14,12 @@ from pathlib import Path
 SETTINGS = Path.home() / ".claude/settings.json"
 MIRROR = str(Path(__file__).resolve().parent / "mirror.sh")
 CHOICES = str(Path(__file__).resolve().parent / "choices.sh")
+PERMISSION = str(Path(__file__).resolve().parent / "permission.sh")
 # What earlier versions added, taken out on add and remove: before call/hooks/, the hook lived in call/
 OLD = tuple(str(Path(__file__).resolve().parents[1] / name) for name in ("mirror.sh", "mirror.py"))
 # Each event's group of this repository's hooks: its matcher ("" for none) and command
-EVENTS = {"UserPromptSubmit": ("", MIRROR), "Stop": ("", MIRROR), "PreToolUse": ("AskUserQuestion", CHOICES)}
+EVENTS = {"UserPromptSubmit": ("", MIRROR), "Stop": ("", MIRROR), "PreToolUse": ("AskUserQuestion", CHOICES),
+          "PermissionRequest": ("", PERMISSION)}
 
 
 def main() -> int:
@@ -28,7 +30,7 @@ def main() -> int:
     hooks = settings.setdefault("hooks", {})
     for event, (matcher, command) in EVENTS.items():
         kept = [group for group in hooks.get(event, [])
-                if not any(h.get("command") in (MIRROR, CHOICES, *OLD) for h in group.get("hooks", []))]
+                if not any(h.get("command") in (MIRROR, CHOICES, PERMISSION, *OLD) for h in group.get("hooks", []))]
         if sys.argv[1] == "add":
             kept.append({**({"matcher": matcher} if matcher else {}),
                          "hooks": [{"type": "command", "command": command, "timeout": 5}]})

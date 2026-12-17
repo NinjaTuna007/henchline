@@ -3078,8 +3078,10 @@ def question_of(target: Speaker) -> dict | None:
     statusUpdatedAt, sent back with the answer), "enter": true in a Cursor terminal, where Yes is Enter on the
     highlighted choice and questions with several picks are answered on the laptop}. None when it asks nothing.
     A permission's "tool" is the tool's name, "what" the whole action without it (pickup.tool_asked), "said" the
-    agent's own description of a command ("" if none); "dialog" instead when the action is longer than our cap
-    (pickup.ASKED_MOST) or the log's waiting call can't be told to be the one on the screen."""
+    agent's own description of a command ("" if none), "from" where the call was read ("hook": its PermissionRequest
+    hook, pickup.claude_hooked_call; "log": its session log), "helper" a helper's type when the call is a helper's;
+    "dialog" instead when the action is longer than our cap (pickup.ASKED_MOST) or the call can't be told to be the
+    one on the screen."""
     if target.in_editor or not target.tab:
         return None
     from voice import resume
@@ -3096,13 +3098,22 @@ def question_of(target: Speaker) -> dict | None:
             return {"kind": "choices", "questions": questions, "asked": record.get("statusUpdatedAt"),
                     "enter": in_cursor}
         return {"kind": "dialog", "what": ""}
-    calls = pickup.claude_waiting_calls(str(record.get("sessionId") or ""))  # read once: card and check agree
+    session, asked = str(record.get("sessionId") or ""), record.get("statusUpdatedAt")
+    # The hook's call first: exact and on time. One the screen can't confirm (nothing known shows of it) is left
+    # for the log, whose lone waiting call is taken as today
+    hooked = pickup.claude_hooked_call(session, asked) if isinstance(asked, (int, float)) else None
+    if hooked and pickup.tool_shown(hooked):
+        calls, source = [hooked], "hook"
+    else:
+        calls, source = pickup.claude_waiting_calls(session), "log"  # read once: card and check agree
     what = pickup.tool_asked(calls[0]) if calls else ""
     if not what or len(what) > pickup.ASKED_MOST or not _prompted_for(target.tab, calls):
         return {"kind": "dialog", "what": ""}
-    return {"kind": "permission", "tool": str(calls[0].get("name", "")), "what": what,
-            "said": pickup.tool_said(calls[0]),
-            "asked": record.get("statusUpdatedAt"), "enter": in_cursor}
+    card = {"kind": "permission", "tool": str(calls[0].get("name", "")), "what": what,
+            "said": pickup.tool_said(calls[0]), "from": source, "asked": asked, "enter": in_cursor}
+    if calls[0].get("agent_id"):  # a helper's own call, which its parent's log never shows
+        card["helper"] = str(calls[0].get("agent_type") or "helper")
+    return card
 
 
 def _prompted_for(tab: Tab, calls: list[dict]) -> bool:

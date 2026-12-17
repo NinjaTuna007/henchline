@@ -10,9 +10,11 @@ import re
 import time
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from voice.desktop import home_short
 from voice.secret_shapes import hidden
+from voice.state import CLAUDE_PERMISSIONS
 
 KEY_WORDS = 12  # the first words of a message identify it in the log
 
@@ -230,11 +232,14 @@ def tool_asked(call: dict) -> str:
 
 
 def tool_shown(call: dict) -> str:
-    """What Claude's permission prompt shows of that call, to find it on the screen: a command's first line, or a
-    file's name; "" for a tool whose prompt shows nothing known here."""
+    """What Claude's permission prompt shows of that call, to find it on the screen: a command's first line, a
+    file's name, or a fetch's host (its prompt writes the address its own way: https://example.com/ for
+    https://example.com); "" for a tool whose prompt shows nothing known here."""
     given = _input(call)
     if call.get("name") in COMMAND_TOOLS:
         return next((line.strip() for line in str(given.get("command", "")).splitlines() if line.strip()), "")
+    if call.get("name") == "WebFetch":
+        return urlsplit(str(given.get("url", ""))).hostname or ""
     path = given.get("file_path") or given.get("notebook_path")
     return Path(path).name if isinstance(path, str) and path else ""
 
@@ -244,6 +249,21 @@ def tool_said(call: dict) -> str:
     or none given."""
     said = _input(call).get("description") if call.get("name") in COMMAND_TOOLS else ""
     return hidden(" ".join(str(said or "").split()))
+
+
+def claude_hooked_call(session: str, since_ms: int) -> dict | None:
+    """The call that Claude session's permission prompt asks about, as its PermissionRequest hook kept it
+    (call/hooks/permission.sh): {"name", "input", "agent_id", "agent_type"} (a helper's call: its id and type).
+    None when the hook kept none for a prompt up since since_ms (its record's statusUpdatedAt): the hook runs a
+    moment before Claude's record changes, so up to a second earlier counts, and an older one is another prompt's."""
+    try:
+        kept = json.loads((CLAUDE_PERMISSIONS / f"{session}.json").read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(kept, dict) or not isinstance(kept.get("at"), (int, float)) or kept["at"] < since_ms - 1000:
+        return None
+    return {"name": str(kept.get("tool_name", "")), "input": _input({"input": kept.get("tool_input")}),
+            "agent_id": str(kept.get("agent_id") or ""), "agent_type": str(kept.get("agent_type") or "")}
 
 
 def claude_waiting_calls(uuid: str, home: Path | None = None) -> list[dict]:

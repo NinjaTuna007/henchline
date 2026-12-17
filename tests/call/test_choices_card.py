@@ -54,18 +54,25 @@ SCREENS = sandbox.REPO / "tests/fixtures/screens"
 BASH_SCREEN = (SCREENS / "claude-2.1.345-permission-bash-lines.txt").read_text()
 EDIT_SCREEN = (SCREENS / "claude-2.1.345-permission-long-edit.txt").read_text()  # its prompt fills the pane
 WRITE_SCREEN = (SCREENS / "claude-2.1.345-permission-write-below-bash.txt").read_text()  # COUNT ran above it
+SHORT_SCREEN = (SCREENS / "claude-2.1.345-permission-bash-short.txt").read_text()  # one line: no │ mark
+FETCH_SCREEN = (SCREENS / "claude-2.1.345-permission-webfetch-helper.txt").read_text()  # "from the web-fetch agent"
 
 
 class PermissionCard(unittest.TestCase):
-    def card(self, calls, tab=Tab("tmux", "%1"), screen=BASH_SCREEN):
+    def card(self, calls, tab=Tab("tmux", "%1"), screen=BASH_SCREEN, hooked=None):
         speaker = Speaker("claude-q", "claude", "x", tab)
         with mock.patch.object(server.routing, "claude_pid", return_value=4242), \
                 mock.patch("voice.resume.claude_session", return_value=PERMISSION), \
                 mock.patch("voice.resume.claude_waiting", return_value="permission prompt"), \
+                mock.patch.object(server.pickup, "claude_hooked_call", return_value=hooked) as hook, \
                 mock.patch.object(server.pickup, "claude_waiting_calls", return_value=calls) as read, \
                 mock.patch.object(server.tmux, "out", return_value=screen) as shown:
             card = server.question_of(speaker)
-        read.assert_called_once_with("abc")
+        hook.assert_called_once_with("abc", 7)  # the session, and since when its prompt is up
+        if card.get("from") == "hook":
+            read.assert_not_called()
+        elif card.get("from") == "log":
+            read.assert_called_once_with("abc")
         if tab.owner == "tmux" and card["kind"] == "permission":  # never a card its screen wasn't read for
             shown.assert_called_once_with("capture-pane", "-p", "-t", "%1")
         return card
@@ -73,14 +80,14 @@ class PermissionCard(unittest.TestCase):
     def test_the_whole_command_and_what_the_agent_said_it_does(self):
         self.assertEqual(self.card([MKDIR]), {"kind": "permission", "tool": "Bash",
                                               "what": MKDIR["input"]["command"],
-                                              "said": "Make the out folder and a file in it", "asked": 7,
+                                              "said": "Make the out folder and a file in it", "from": "log", "asked": 7,
                                               "enter": False})
 
     def test_a_file_by_its_name_on_the_screen(self):
         self.assertEqual(self.card([HELLO, MKDIR], screen=WRITE_SCREEN),
                          {"kind": "permission", "tool": "Write",
                           "what": "/tmp/hl-screens/cardproof/hello.txt: new file, 2 lines",
-                          "said": "", "asked": 7, "enter": False})
+                          "said": "", "from": "log", "asked": 7, "enter": False})
 
     def test_more_than_the_card_shows_is_for_the_laptop(self):
         long = dict(MKDIR, input={"command": "mkdir -p out && cd out " + "x" * server.pickup.ASKED_MOST})
@@ -106,6 +113,32 @@ class PermissionCard(unittest.TestCase):
         self.assertEqual(self.card([helper]), {"kind": "dialog", "what": ""})
         self.assertEqual(self.card([dict(helper, name="Task")], tab=Tab("cursor-term", "1/1")),
                          {"kind": "dialog", "what": ""})
+
+    def test_the_hooks_call_first(self):
+        # Claude's log doesn't hold it yet (a session's first call, 2.1.345): the hook's does, exactly
+        hooked = {"name": "Bash", "input": {"command": "mkdir -p d1", "description": "Make d1"},
+                  "agent_id": "", "agent_type": ""}
+        self.assertEqual(self.card([], screen=SHORT_SCREEN, hooked=hooked),
+                         {"kind": "permission", "tool": "Bash", "what": "mkdir -p d1", "said": "Make d1",
+                          "from": "hook", "asked": 7, "enter": False})
+
+    def test_a_helpers_fetch_from_its_hook(self):
+        # The parent's log shows only its Agent call; the hook has the helper's own, and the screen its host
+        fetch = {"name": "WebFetch", "input": {"url": "https://example.com", "prompt": "title?"},
+                 "agent_id": "ace568f8280afc3ef", "agent_type": "web-fetch"}
+        agent = {"type": "tool_use", "id": "g", "name": "Agent", "input": {"prompt": "fetch it"}}
+        self.assertEqual(self.card([agent], screen=FETCH_SCREEN, hooked=fetch),
+                         {"kind": "permission", "tool": "WebFetch", "what": "https://example.com", "said": "",
+                          "from": "hook", "helper": "web-fetch", "asked": 7, "enter": False})
+        self.assertEqual(self.card([agent], screen=FETCH_SCREEN), {"kind": "dialog", "what": ""})  # no hook: no card
+
+    def test_a_hooked_call_the_screen_doesnt_show_is_for_the_laptop(self):
+        hooked = {"name": "Bash", "input": {"command": "rm -rf build"}, "agent_id": "", "agent_type": ""}
+        self.assertEqual(self.card([MKDIR], screen=SHORT_SCREEN, hooked=hooked), {"kind": "dialog", "what": ""})
+
+    def test_a_hooked_call_with_nothing_on_screen_to_check_is_left_to_the_log(self):
+        tool = {"name": "mcp__db__query", "input": {"sql": "select 1"}, "agent_id": "", "agent_type": ""}
+        self.assertEqual(self.card([MKDIR], hooked=tool)["from"], "log")
 
     def test_a_screen_not_read_here_takes_only_a_lone_call(self):
         cursor = Tab("cursor-term", "1/1")
