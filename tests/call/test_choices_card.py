@@ -131,6 +131,8 @@ class PermissionCard(unittest.TestCase):
                          {"kind": "permission", "tool": "WebFetch", "what": "https://example.com", "said": "",
                           "from": "hook", "helper": "web-fetch", "asked": 7, "enter": False})
         self.assertEqual(self.card([agent], screen=FETCH_SCREEN), {"kind": "dialog", "what": ""})  # no hook: no card
+        unnamed = dict(fetch, agent_type="")
+        self.assertEqual(self.card([agent], screen=FETCH_SCREEN, hooked=unnamed)["helper"], "")  # its type unknown
 
     def test_a_hooked_call_the_screen_doesnt_show_is_for_the_laptop(self):
         hooked = {"name": "Bash", "input": {"command": "rm -rf build"}, "agent_id": "", "agent_type": ""}

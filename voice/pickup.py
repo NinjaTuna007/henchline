@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 
 from voice.desktop import home_short
 from voice.secret_shapes import hidden
-from voice.state import CLAUDE_PERMISSIONS
+from voice.state import CLAUDE_PERMISSIONS, read_json
 
 KEY_WORDS = 12  # the first words of a message identify it in the log
 
@@ -190,6 +190,10 @@ def tool_label(call: dict) -> str:
     return words[:60] + ("…" if len(words) > 60 else "")
 
 
+# How long before Claude's record says "permission prompt" its PermissionRequest hook may have kept the call:
+# measured 0.0-0.2 s before the prompt was on screen (2.1.345), so a second's margin. Its sibling for the
+# multiple-choice hook is handsfree/core/choices.py _KEPT_BEFORE_MS
+HOOK_LEAD_MS = 1000
 ASKED_MOST = 2000  # our cap on tool_asked's characters: a longer action isn't read on a phone, so the laptop answers it
 
 
@@ -254,15 +258,15 @@ def tool_said(call: dict) -> str:
 def claude_hooked_call(session: str, since_ms: int) -> dict | None:
     """The call that Claude session's permission prompt asks about, as its PermissionRequest hook kept it
     (call/hooks/permission.sh): {"name", "input", "agent_id", "agent_type"} (a helper's call: its id and type).
-    None when the hook kept none for a prompt up since since_ms (its record's statusUpdatedAt): the hook runs a
-    moment before Claude's record changes, so up to a second earlier counts, and an older one is another prompt's."""
-    try:
-        kept = json.loads((CLAUDE_PERMISSIONS / f"{session}.json").read_text())
-    except (OSError, ValueError):
+    None when the hook kept none for a prompt up since since_ms (its record's statusUpdatedAt): one written up to
+    HOOK_LEAD_MS before that, or any time after, is taken. A later write may be a prompt queued behind this one or
+    a stale one; the screen check (call/server.py _prompted_for) is what catches a call that isn't on screen."""
+    kept = read_json(CLAUDE_PERMISSIONS / f"{session}.json")
+    at = kept.get("at") if isinstance(kept, dict) else None
+    if not isinstance(at, (int, float)) or at < since_ms - HOOK_LEAD_MS:
         return None
-    if not isinstance(kept, dict) or not isinstance(kept.get("at"), (int, float)) or kept["at"] < since_ms - 1000:
-        return None
-    return {"name": str(kept.get("tool_name", "")), "input": _input({"input": kept.get("tool_input")}),
+    given = kept.get("tool_input")
+    return {"name": str(kept.get("tool_name", "")), "input": given if isinstance(given, dict) else {},
             "agent_id": str(kept.get("agent_id") or ""), "agent_type": str(kept.get("agent_type") or "")}
 
 

@@ -2206,8 +2206,10 @@ class MainActivity : Activity() {
         // The tool in the header, the action alone in the code block; an older laptop names no tool (and its
         // "what" starts with it), so its header stays plain
         val tool = asking.optString("tool")
-        val helper = asking.optString("helper")  // a helper's own call; an older laptop never says
-        val title = if (permission) (if (helper.isEmpty()) "Asks" else "A helper ($helper) asks") +
+        // A helper's own call ("helper": its type, "" if unknown); an older laptop never says
+        val helper = if (asking.has("helper")) asking.optString("helper") else null
+        val title = if (permission) (when { helper == null -> "Asks"; helper.isEmpty() -> "A helper asks"
+                                           else -> "A helper ($helper) asks" }) +
             " your permission" + when (tool) {
             "" -> ""
             "Bash", "PowerShell" -> " to run $tool"
