@@ -2208,8 +2208,12 @@ class MainActivity : Activity() {
         val tool = asking.optString("tool")
         // A helper's own call ("helper": its type, "" if unknown); an older laptop never says
         val helper = if (asking.has("helper")) asking.optString("helper") else null
-        val title = if (permission) (when { helper == null -> "Asks"; helper.isEmpty() -> "A helper asks"
-                                           else -> "A helper ($helper) asks" }) +
+        val asker = when {
+            helper == null -> "Asks"
+            helper.isEmpty() -> "A helper asks"
+            else -> "A helper ($helper) asks"
+        }
+        val title = if (permission) asker +
             " your permission" + when (tool) {
             "" -> ""
             "Bash", "PowerShell" -> " to run $tool"
