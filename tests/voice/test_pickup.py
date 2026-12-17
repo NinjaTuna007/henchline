@@ -8,6 +8,7 @@ from pathlib import Path
 
 from tests import sandbox  # noqa: F401  (first: a throwaway HOME)
 from voice import pickup
+from voice.state import CLAUDE_PERMISSIONS
 
 
 def stamp(t: float) -> str:
@@ -87,7 +88,9 @@ class ToolAsked(unittest.TestCase):
                          "mkdir -p out && cd out")
         self.assertEqual(shown({"name": "Write", "input": {"file_path": "/tmp/a/hello.txt"}}), "hello.txt")
         self.assertEqual(shown({"name": "NotebookEdit", "input": {"notebook_path": "/tmp/n.ipynb"}}), "n.ipynb")
-        self.assertEqual(shown({"name": "WebFetch", "input": {"url": "https://x.org"}}), "")
+        self.assertEqual(shown({"name": "WebFetch", "input": {"url": "https://Example.com/a?b=1"}}), "example.com")
+        self.assertEqual(shown({"name": "WebFetch", "input": {"url": "not a url"}}), "")
+        self.assertEqual(shown({"name": "WebSearch", "input": {"query": "x"}}), "")
         self.assertEqual(shown({"name": "Bash", "input": "not an object"}), "")
 
     def test_what_the_agent_said_a_command_does(self):
@@ -104,6 +107,30 @@ class ToolAsked(unittest.TestCase):
         self.assertEqual(self.asked("WebSearch", query="weather"), "weather")
         self.assertEqual(self.asked("mcp__db__query", sql="select 1", api_key="k1"),
                          '{"sql":"select 1","api_key":[hidden]}')
+
+
+class ClaudeHookedCall(unittest.TestCase):
+    def keep(self, session, **kept):
+        CLAUDE_PERMISSIONS.mkdir(parents=True, exist_ok=True)
+        (CLAUDE_PERMISSIONS / f"{session}.json").write_text(json.dumps(kept))
+
+    def test_the_call_its_hook_kept_for_this_prompt(self):
+        self.keep("s1", tool_name="Bash", tool_input={"command": "ls"}, agent_id="", agent_type="", at=10_000)
+        self.assertEqual(pickup.claude_hooked_call("s1", 10_500),  # the hook runs a moment before the record changes
+                         {"name": "Bash", "input": {"command": "ls"}, "agent_id": "", "agent_type": ""})
+        self.assertIsNone(pickup.claude_hooked_call("s1", 11_001))  # an earlier prompt's
+        self.assertIsNone(pickup.claude_hooked_call("nope", 0))
+
+    def test_a_helpers_and_odd_records(self):
+        self.keep("s2", tool_name="WebFetch", tool_input={"url": "https://x.org"}, agent_id="a1",
+                  agent_type="web-fetch", at=5)
+        self.assertEqual(pickup.claude_hooked_call("s2", 0)["agent_type"], "web-fetch")
+        self.keep("s3", tool_name="Bash", tool_input="not an object", at=5)
+        self.assertEqual(pickup.claude_hooked_call("s3", 0)["input"], {})
+        self.keep("s4", tool_name="Bash", at="soon")
+        self.assertIsNone(pickup.claude_hooked_call("s4", 0))
+        (CLAUDE_PERMISSIONS / "s5.json").write_text("{cut")
+        self.assertIsNone(pickup.claude_hooked_call("s5", 0))
 
 
 class ClaudeTook(unittest.TestCase):

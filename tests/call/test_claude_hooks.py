@@ -35,6 +35,16 @@ class AddAndRemove(unittest.TestCase):
         self.assertEqual(self.run_it(settings, "add")["hooks"]["PreToolUse"], added["hooks"]["PreToolUse"])  # once
         self.assertEqual(self.run_it(settings, "remove")["hooks"], THEIRS)
 
+    def test_the_permission_hook_for_every_tool(self):
+        settings = Path(tempfile.mkdtemp()) / "settings.json"
+        settings.write_text(json.dumps({"hooks": THEIRS}))
+        added = self.run_it(settings, "add")
+        self.assertEqual(added["hooks"]["PermissionRequest"],
+                         [{"hooks": [{"type": "command", "command": hooks.PERMISSION, "timeout": 5}]}])  # no matcher
+        self.assertEqual(self.run_it(settings, "add")["hooks"]["PermissionRequest"],
+                         added["hooks"]["PermissionRequest"])  # once
+        self.assertNotIn("PermissionRequest", self.run_it(settings, "remove")["hooks"])
+
 
 if __name__ == "__main__":
     unittest.main()

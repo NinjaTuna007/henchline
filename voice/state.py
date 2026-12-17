@@ -205,6 +205,9 @@ CALL_MIRROR = STATE / "call.mirror"  # a Claude Code session's terminal side, fo
 # Claude's multiple-choice questions as its AskUserQuestion tool was given them, one file per Claude session
 # (call/hooks/choices.sh): its own log holds that call only once it is answered
 CLAUDE_CHOICES = STATE / "claude-choices"
+# The call each Claude session's permission prompt asks about, as its PermissionRequest hook was given it, one file
+# per session (call/hooks/permission.sh): its own log may hold that call only much later
+CLAUDE_PERMISSIONS = STATE / "claude-permissions"
 CALL_ORIGIN = STATE / "call.origin"  # the call page's https address, as the phone reached it: links to files
 CALL_PORT = 8790
 HANDSFREE_MODE = STATE / "handsfree.mode"  # waiting / listening / recording / transcribing: the tray's colours
