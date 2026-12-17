@@ -1,0 +1,50 @@
+ │ echo line23 > f23.txt
+ │ echo line24 > f24.txt
+ │ echo line25 > f25.txt
+ │ echo line26 > f26.txt
+ │ echo line27 > f27.txt
+ │ echo line28 > f28.txt
+ │ echo line29 > f29.txt
+ │ echo line30 > f30.txt
+ │ echo line31 > f31.txt
+ │ echo line32 > f32.txt
+ │ echo line33 > f33.txt
+ │ echo line34 > f34.txt
+ │ echo line35 > f35.txt
+ │ echo line36 > f36.txt
+ │ echo line37 > f37.txt
+ │ echo line38 > f38.txt
+ │ echo line39 > f39.txt
+ │ echo line40 > f40.txt
+ │ echo line41 > f41.txt
+ │ echo line42 > f42.txt
+ │ echo line43 > f43.txt
+ │ echo line44 > f44.txt
+ │ echo line45 > f45.txt
+ │ echo line46 > f46.txt
+ │ echo line47 > f47.txt
+ │ echo line48 > f48.txt
+ │ echo line49 > f49.txt
+ │ echo line50 > f50.txt
+ │ echo line51 > f51.txt
+ │ echo line52 > f52.txt
+ │ echo line53 > f53.txt
+ │ echo line54 > f54.txt
+ │ echo line55 > f55.txt
+ │ echo line56 > f56.txt
+ │ echo line57 > f57.txt
+ │ echo line58 > f58.txt
+ │ echo line59 > f59.txt
+ │ echo line60 > f60.txt
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+
+ │ Compound command contains cd with write operation - manual approval required to prevent path resolution bypass
+
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. Yes, and don't ask again for mkdir -p many, echo line01 *, echo line02 *, echo line03 *, and echo line04 *
+      commands in /tmp/hl-screens/cardproof
+   3. Yes, and switch to auto mode · auto mode handles these prompts for you
+   4. No
+ ↑ 28 more lines
+ tab to amend · esc to cancel
