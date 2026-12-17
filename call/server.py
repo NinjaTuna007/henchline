@@ -3079,7 +3079,8 @@ def question_of(target: Speaker) -> dict | None:
     highlighted choice and questions with several picks are answered on the laptop}. None when it asks nothing.
     A permission's "tool" is the tool's name, "what" the whole action without it (pickup.tool_asked), "said" the
     agent's own description of a command ("" if none), "from" where the call was read ("hook": its PermissionRequest
-    hook, pickup.claude_hooked_call; "log": its session log), "helper" a helper's type when the call is a helper's;
+    hook, pickup.claude_hooked_call; "log": its session log; read by the tests and when debugging which source
+    gave the call, never shown by the app), "helper" a helper's type ("" if unknown) when the call is a helper's;
     "dialog" instead when the action is longer than our cap (pickup.ASKED_MOST) or the call can't be told to be the
     one on the screen."""
     if target.in_editor or not target.tab:
@@ -3100,7 +3101,7 @@ def question_of(target: Speaker) -> dict | None:
         return {"kind": "dialog", "what": ""}
     session, asked = str(record.get("sessionId") or ""), record.get("statusUpdatedAt")
     # The hook's call first: exact and on time. One the screen can't confirm (nothing known shows of it) is left
-    # for the log, whose lone waiting call is taken as today
+    # for the log, which takes its oldest waiting call, and a lone one even when nothing of it can be checked
     hooked = pickup.claude_hooked_call(session, asked) if isinstance(asked, (int, float)) else None
     if hooked and pickup.tool_shown(hooked):
         calls, source = [hooked], "hook"
@@ -3112,7 +3113,7 @@ def question_of(target: Speaker) -> dict | None:
     card = {"kind": "permission", "tool": str(calls[0].get("name", "")), "what": what,
             "said": pickup.tool_said(calls[0]), "from": source, "asked": asked, "enter": in_cursor}
     if calls[0].get("agent_id"):  # a helper's own call, which its parent's log never shows
-        card["helper"] = str(calls[0].get("agent_type") or "helper")
+        card["helper"] = str(calls[0].get("agent_type") or "")
     return card
 
 

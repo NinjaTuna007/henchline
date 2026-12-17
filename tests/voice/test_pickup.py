@@ -118,7 +118,8 @@ class ClaudeHookedCall(unittest.TestCase):
         self.keep("s1", tool_name="Bash", tool_input={"command": "ls"}, agent_id="", agent_type="", at=10_000)
         self.assertEqual(pickup.claude_hooked_call("s1", 10_500),  # the hook runs a moment before the record changes
                          {"name": "Bash", "input": {"command": "ls"}, "agent_id": "", "agent_type": ""})
-        self.assertIsNone(pickup.claude_hooked_call("s1", 11_001))  # an earlier prompt's
+        self.assertIsNone(pickup.claude_hooked_call("s1", 10_000 + pickup.HOOK_LEAD_MS + 1))  # an earlier prompt's
+        self.assertIsNotNone(pickup.claude_hooked_call("s1", 0))  # a later write is taken: the screen check judges it
         self.assertIsNone(pickup.claude_hooked_call("nope", 0))
 
     def test_a_helpers_and_odd_records(self):
