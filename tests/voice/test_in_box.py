@@ -58,6 +58,10 @@ class WhereTheWordsAre(unittest.TestCase):
             ("claude-2.1.345-permission-bash-lines", PHONE, InBox.QUESTION_UP),
             ("claude-2.1.345-permission-long-edit", PHONE, InBox.QUESTION_UP),  # its prompt fills the pane
             ("claude-2.1.345-permission-write-below-bash", PHONE, InBox.QUESTION_UP),
+            ("claude-2.1.345-permission-bash-short", PHONE, InBox.QUESTION_UP),
+            ("claude-2.1.345-permission-bash-wrapped", PHONE, InBox.QUESTION_UP),  # a long line wrapped at 120
+            ("claude-2.1.345-permission-webfetch-helper", PHONE, InBox.QUESTION_UP),  # a helper's call
+            ("claude-2.1.345-permission-bash-scrolled", PHONE, InBox.QUESTION_UP),  # "↑ 28 more lines"
             # Words sent while the agent works: each draws them queued outside its box, so they have left it
             ("claude-2.1.332-sent-while-working", QUEUED, InBox.LEFT),  # "Press up to edit queued messages"
             ("codex-0.144.6-sent-while-working", QUEUED, InBox.LEFT),  # "Messages to be submitted after next tool call"
