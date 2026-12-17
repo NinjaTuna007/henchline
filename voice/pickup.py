@@ -193,7 +193,7 @@ def tool_label(call: dict) -> str:
 # How long before Claude's record says "permission prompt" its PermissionRequest hook may have kept the call:
 # measured 0.0-0.2 s before the prompt was on screen (2.1.345), so a second's margin. Its sibling for the
 # multiple-choice hook is handsfree/core/choices.py _KEPT_BEFORE_MS
-HOOK_LEAD_MS = 1000
+_HOOK_LEAD_MS = 1000
 ASKED_MOST = 2000  # our cap on tool_asked's characters: a longer action isn't read on a phone, so the laptop answers it
 
 
@@ -259,11 +259,11 @@ def claude_hooked_call(session: str, since_ms: int) -> dict | None:
     """The call that Claude session's permission prompt asks about, as its PermissionRequest hook kept it
     (call/hooks/permission.sh): {"name", "input", "agent_id", "agent_type"} (a helper's call: its id and type).
     None when the hook kept none for a prompt up since since_ms (its record's statusUpdatedAt): one written up to
-    HOOK_LEAD_MS before that, or any time after, is taken. A later write may be a prompt queued behind this one or
+    _HOOK_LEAD_MS before that, or any time after, is taken. A later write may be a prompt queued behind this one or
     a stale one; the screen check (call/server.py _prompted_for) is what catches a call that isn't on screen."""
     kept = read_json(CLAUDE_PERMISSIONS / f"{session}.json")
     at = kept.get("at") if isinstance(kept, dict) else None
-    if not isinstance(at, (int, float)) or at < since_ms - HOOK_LEAD_MS:
+    if not isinstance(at, (int, float)) or at < since_ms - _HOOK_LEAD_MS:
         return None
     given = kept.get("tool_input")
     return {"name": str(kept.get("tool_name", "")), "input": given if isinstance(given, dict) else {},
