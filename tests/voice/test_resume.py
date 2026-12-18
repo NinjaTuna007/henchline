@@ -62,7 +62,9 @@ class InheritedTab(unittest.TestCase):
 class KonsoleTitle(unittest.TestCase):
     """The tab found by its "<folder> : claude" title must run the calling agent itself."""
 
-    def caller_tab(self, tab_agent: int):
+    def caller_tab(self, tab_agent: int, daemon: bool = False, records: dict[int, dict] | None = None):
+        """tab_agent: the pid in the titled tab's foreground. daemon: the caller runs in Claude's background
+        daemon. records: Claude's own record of each pid."""
         import os
         from pathlib import Path
         from unittest import mock
@@ -80,8 +82,9 @@ class KonsoleTitle(unittest.TestCase):
         with mock.patch.dict(os.environ, {"KONSOLE_DBUS_SERVICE": ":1.83", "KONSOLE_DBUS_SESSION": "/Sessions/1"}), \
                 mock.patch.object(kde_x11, "nearest_agent", return_value=me), \
                 mock.patch.object(kde_x11, "ancestors", return_value=[me]), \
-                mock.patch.object(kde_x11, "cmdline_has", return_value=False), \
+                mock.patch.object(kde_x11, "cmdline_has", return_value=daemon), \
                 mock.patch.object(kde_x11, "qdbus", side_effect=qdbus), \
+                mock.patch.object(kde_x11.resume, "claude_session", side_effect=(records or {}).get), \
                 mock.patch.object(kde_x11.Konsole, "agent_pid", return_value=tab_agent):
             return kde_x11.Konsole.__new__(kde_x11.Konsole).tab_of_caller()
 
@@ -90,6 +93,17 @@ class KonsoleTitle(unittest.TestCase):
 
     def test_a_title_match_running_the_caller_is_its_tab(self):
         self.assertEqual(self.caller_tab(tab_agent=4242), Tab(":1.83", "/Sessions/3"))
+
+    def test_a_background_conversation_is_typed_to_through_the_tab_that_has_it_parked(self):
+        # the phone's replies to a background conversation reach it through this tab (2.1.345)
+        records = {4242: {"sessionId": "1f3c2a90-4b7e-4d1a-9c55-0e8d7b6a2f41", "jobId": "1f3c2a90"},
+                   15211: {"sessionId": "8a4e7c12-d93b-4f60-b2a8-5c1e9f0d3b77", "parkedJobId": "1f3c2a90"}}
+        self.assertEqual(self.caller_tab(tab_agent=15211, daemon=True, records=records), Tab(":1.83", "/Sessions/3"))
+
+    def test_a_background_conversation_does_not_take_another_chats_tab_in_its_folder(self):
+        records = {4242: {"sessionId": "1f3c2a90-4b7e-4d1a-9c55-0e8d7b6a2f41", "jobId": "1f3c2a90"},
+                   15211: {"sessionId": "8a4e7c12-d93b-4f60-b2a8-5c1e9f0d3b77"}}
+        self.assertEqual(self.caller_tab(tab_agent=15211, daemon=True, records=records), Tab())
 
 
 class ClaudeRecord(unittest.TestCase):

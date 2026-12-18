@@ -19,6 +19,10 @@ from pathlib import Path
 # CLIs run as "node /path/to/codex", so the first two words are checked.
 AGENT_PROCESSES = [
     (re.compile(r"(^|/)claude(/|$)"), "claude"),
+    # A Claude conversation moved to the background runs as "claude bg-spare" (one word, 2.1.345) in the
+    # conversation's own folder, under a daemon that sits in whatever folder it was started from: without its own
+    # row the daemon is the nearest agent, and the conversation is named for the daemon's folder
+    (re.compile(r"^claude bg-spare$"), "claude"),
     (re.compile(r"grok_acp"), "grok"),
     (re.compile(r"cursor-agent|(^|/)agent$|(^|/)cursor$"), "cursor"),
     (re.compile(r"(^|/)codex$"), "codex"),
