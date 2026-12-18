@@ -404,7 +404,12 @@ class Devices(Base):
         self.assertEqual(status, 404)
 
 
-def text(tid, session="claude-1", words="Tests pass.", at=1795000000.0, agent="claude"):
+# A whole second a day ago: inside the ledger's window (ledger_days) on any day the tests run, and whole so that
+# created_at, formatted to the second, compares equal
+TEXTS_AT = float(int(time.time()) - 86400)
+
+
+def text(tid, session="claude-1", words="Tests pass.", at=TEXTS_AT, agent="claude"):
     return {"id": tid, "agent": agent, "session": session, "words": words, "at": at, "status": "sent"}
 
 
@@ -416,7 +421,7 @@ class Ledger(Base):
 
     async def test_texts_are_kept_once_however_often_ingested(self):
         key, device = await self.enrolled()
-        self.host.texts_kept = [text("a" * 16, at=1795000010.0), text("b" * 16, words="Second.", at=1795000020.0)]
+        self.host.texts_kept = [text("a" * 16, at=TEXTS_AT + 10), text("b" * 16, words="Second.", at=TEXTS_AT + 20)]
         self.assertEqual(api_v1.ingest(self.api), 2)
         self.assertEqual(api_v1.ingest(self.api), 0)  # a rescan
         self.store.close()
@@ -425,13 +430,13 @@ class Ledger(Base):
         events = [e for e in await self.events(key, device) if e["kind"] == "agent_text"]
         self.assertEqual([(e["text"], e["text_id"], e["agent"]) for e in events],
                          [("Tests pass.", "a" * 16, "claude"), ("Second.", "b" * 16, "claude")])
-        self.assertEqual(events[0]["created_at"], time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(1795000010)))
+        self.assertEqual(events[0]["created_at"], time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(TEXTS_AT + 10)))
 
     async def test_a_scripts_text_is_kept_in_its_reminders_chat(self):
         # As `handsfree text --from Desk` writes it (handsfree.sender): the chat the phone's notification opens
         key, device = await self.enrolled()
         self.host.texts_kept = [text("9" * 16, session="reminders-desk", agent="reminders", words="Hello from Desk.",
-                                     at=1795000010.0)]
+                                     at=TEXTS_AT + 10)]
         self.assertEqual(api_v1.ingest(self.api), 1)
         events = await self.events(key, device, session="reminders-desk")
         self.assertEqual([(e["kind"], e["text"], e["agent"]) for e in events], [("agent_text", "Hello from Desk.", "reminders")])
@@ -439,9 +444,9 @@ class Ledger(Base):
 
     async def test_a_late_older_text_takes_its_place(self):
         key, device = await self.enrolled()
-        self.host.texts_kept = [text("b" * 16, words="Later.", at=1795000020.0)]
+        self.host.texts_kept = [text("b" * 16, words="Later.", at=TEXTS_AT + 20)]
         api_v1.ingest(self.api)
-        self.host.texts_kept.append(text("a" * 16, words="Earlier.", at=1795000010.0))
+        self.host.texts_kept.append(text("a" * 16, words="Earlier.", at=TEXTS_AT + 10))
         api_v1.ingest(self.api)
         self.assertEqual([e["text"] for e in await self.events(key, device)], ["Earlier.", "Later."])
 
