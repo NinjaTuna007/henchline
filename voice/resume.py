@@ -67,6 +67,14 @@ def claude_record(pid: int) -> str | None:
     return chat if isinstance(chat, str) and chat else None
 
 
+def parked_in(tab_pid: int, pid: int) -> bool:
+    """True when the Claude at tab_pid has the background conversation at pid parked, so that typing in its tab
+    reaches that conversation. Claude 2.1.345 keeps "parkedJobId" in the tab Claude's record and "jobId" in the
+    background conversation's (claude_session)."""
+    job = (claude_session(pid) or {}).get("jobId")
+    return bool(job) and (claude_session(tab_pid) or {}).get("parkedJobId") == job
+
+
 def claude_waiting(pid: int, record: dict | None = None) -> str:
     """What a Claude process waits on the user to answer on its screen, from its own record: "permission prompt"
     for a tool's permission question, or another dialog's label ("dialog open", "input needed", …). Empty when it

@@ -9,6 +9,7 @@ import subprocess
 import time
 from pathlib import Path
 
+from voice import resume
 from voice.agents import CLAUDE_DAEMON, SHELLS, ancestors, cmdline_has, comm, nearest_agent, process
 from voice.desktop import KEY_SETTLE, Tab, Window, typeable
 from voice.desktop.generic_x11 import AnyTerminal, GenericX11
@@ -70,9 +71,14 @@ class Konsole(AnyTerminal):
             tabs = [s for s, title in titles.items() if title == f"{folder.name} : claude"]
             if len(tabs) == 1:
                 tab = Tab(service, tabs[0])
-                # Outside a background session, the tab must run this very agent: one in an editor's terminal
-                # inherits the Konsole variables, and a Claude titled for a parent folder would get its words
-                if daemon or (agent and self.agent_pid(tab) == agent.pid):
+                # The tab must run this very agent: one in an editor's terminal inherits the Konsole variables, and
+                # a Claude titled for a parent folder would get its words. A conversation moved to the background
+                # is typed to through the tab whose Claude has it parked; any other Claude in its folder is another
+                # chat
+                tab_pid = self.agent_pid(tab)
+                if agent and tab_pid == agent.pid:
+                    return tab
+                if daemon and agent and resume.parked_in(tab_pid, agent.pid):
                     return tab
                 return Tab()
             if tabs:
