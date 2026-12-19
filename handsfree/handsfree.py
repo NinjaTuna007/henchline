@@ -480,7 +480,7 @@ PASSWORD_USAGE = "usage: handsfree password --for WHY [--file | --prompt TEXT] -
 
 
 def password(args: list[str]) -> int:
-    """`handsfree password`: the commands run with a password the user sends from the phone (call/password_requests.py).
+    """`handsfree password`: the commands run with a password the user sends from the phone (call/password_*.py).
     The agent running this never sees the password, only the commands' output with it removed. SIGTERM and SIGHUP
     (an agent's tool timeout, a closed terminal) end it through its cleanup, so no card is left for a request
     nobody waits for."""
@@ -495,9 +495,10 @@ def password(args: list[str]) -> int:
 
 
 def _ask_and_run(args: list[str]) -> int:
-    from call import password_requests
+    from call import password_commands, password_requests, password_seal
     from call.host_config import HostConfig
-    from call.password_requests import Mode, Outcome, Refused
+    from call.password_commands import NotAsked
+    from call.password_requests import Mode, Outcome
     if "--" not in args:
         print(PASSWORD_USAGE)
         return 1
@@ -530,16 +531,16 @@ def _ask_and_run(args: list[str]) -> int:
         print("not asked: couldn't tell which agent is asking")
         return 1
     try:
-        commands = password_requests.prepare(commands, mode, os.environ.get("PATH"))
+        commands = password_commands.resolve_commands(commands, mode, os.environ.get("PATH"))
         key_file = HostConfig.load(HOST_CONFIG).key_file
-    except Refused as exc:
+    except NotAsked as exc:
         print(f"not asked: {exc}")
         return 1
     except (OSError, ValueError):
         print("not asked: this computer has no usable host.json (voice-call init), so no paired phone can answer")
         return 1
     try:
-        host_key = password_requests.load_host_key(password_requests.host_key_path(key_file))
+        host_key = password_seal.load_host_key(password_seal.host_key_path(key_file))
     except (OSError, ValueError) as exc:
         print(f"not asked: no usable password key ({exc}); the call server makes it as it starts")
         return 1
@@ -547,7 +548,7 @@ def _ask_and_run(args: list[str]) -> int:
     try:
         request_id = password_requests.register(
             asker=speaker.spoken(), folder=folder, why=why, commands=commands,
-            writable=password_requests.writable_paths(commands, folder), mode=mode, prompt=prompt, now=time.time())
+            writable=password_commands.writable_paths(commands, folder), mode=mode, prompt=prompt, now=time.time())
     except RuntimeError as exc:
         print(f"not asked: {exc}")
         return 1
@@ -560,7 +561,7 @@ def _ask_and_run(args: list[str]) -> int:
         print(f"waiting up to {password_requests.LIFETIME_S // 60} minutes for the phone", flush=True)
         outcome, sealed = password_requests.wait_for_answer(request_id)
     finally:
-        password_requests.forget(request_id)
+        password_requests.delete(request_id)
     log(HANDSFREE_LOG, f"{speaker.agent}'s password request {request_id[:8]}: {outcome.value}")
     if outcome is Outcome.REFUSED:
         print("refused")
@@ -569,8 +570,8 @@ def _ask_and_run(args: list[str]) -> int:
         print("nobody answered in time" if outcome is Outcome.EXPIRED else "the request was taken away unanswered")
         return 1
     try:
-        aad = password_requests.aad_of(request_id, commands, folder, mode, prompt)
-        secret = password_requests.open_sealed(host_key, sealed, aad)
+        aad = password_seal.aad_of(request_id, commands, folder, mode, prompt)
+        secret = password_seal.open_sealed(host_key, sealed, aad)
     except ValueError as exc:
         print(f"not run: {exc}")
         return 1
@@ -579,9 +580,9 @@ def _ask_and_run(args: list[str]) -> int:
             print("not run: the password had a line break")
             return 1
         print(f"answered: running {len(commands)} command{'s' if len(commands) > 1 else ''}", flush=True)
-        return password_requests.run_commands(commands, secret, mode, prompt, sys.stdout.buffer, sys.stderr.buffer)
+        return password_commands.run_commands(commands, secret, mode, prompt, sys.stdout.buffer, sys.stderr.buffer)
     finally:
-        password_requests.wipe(secret)
+        password_seal.wipe(secret)
 
 
 def text_replied(tid: str) -> bool:

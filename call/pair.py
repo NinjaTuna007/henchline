@@ -45,9 +45,8 @@ def tls_key_sha256(certificate: Path) -> str:
 
 def password_key_of(key_file: Path) -> bytes:
     """The public half of the X25519 key beside key_file, made the first time."""
-    from call import password_requests
-    return password_requests.public_bytes(
-        password_requests.load_or_create_host_key(password_requests.host_key_path(key_file)))
+    from call import password_seal
+    return password_seal.public_bytes(password_seal.load_or_create_host_key(password_seal.host_key_path(key_file)))
 
 
 class HostSigner:
@@ -57,7 +56,7 @@ class HostSigner:
 
     @classmethod
     def load_or_create(cls, path: Path) -> "HostSigner":
-        """The Ed25519 key at path, and the X25519 password key beside it (call/password_requests.py), each made
+        """The Ed25519 key at path, and the X25519 password key beside it (call/password_seal.py), each made
         (0600) the first time."""
         from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
         path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)

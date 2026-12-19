@@ -5,10 +5,9 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** The card's "runs anything" warning, and each command shown as the words it is. */
-@Suppress("NewApi")  // the card is Android 13+ on a phone; these are plain functions on the JVM
-class PasswordRequestCardTest {
-    private fun anything(vararg argv: String) = PasswordRequestCard.runsAnything(argv.toList())
+/** The password card's "runs anything" warning, and each command shown as the words it is. */
+class ShownCommandTest {
+    private fun anything(vararg argv: String) = ShownCommand.runsAnything(argv.toList())
 
     @Test fun shellsAndInterpretersRunAnything() {
         assertTrue(anything("/usr/bin/bash", "-c", "true"))
@@ -36,16 +35,16 @@ class PasswordRequestCardTest {
 
     @Test fun wordsAreShownSoTheirBoundariesShow() {
         assertEquals("/usr/bin/sudo -S apt install foo",
-            PasswordRequestCard.shown(listOf("/usr/bin/sudo", "-S", "apt", "install", "foo")))
+            ShownCommand.shown(listOf("/usr/bin/sudo", "-S", "apt", "install", "foo")))
         assertEquals("/usr/bin/env 'two words' '' 'it'\\''s' --file={password_file}",
-            PasswordRequestCard.shown(listOf("/usr/bin/env", "two words", "", "it's", "--file={password_file}")))
+            ShownCommand.shown(listOf("/usr/bin/env", "two words", "", "it's", "--file={password_file}")))
     }
 
     @Test fun invisibleCharactersAreWrittenOut() {
         // A right-to-left override, a zero-width space, a tab, a line separator and a tag character (outside the BMP)
         assertEquals("/usr/bin/rm '\\u{202E}fdp.exe' 'a\\u{200B}b' 'x\\u{0009}y' 'p\\u{2028}q' 'z\\u{E0041}'",
-            PasswordRequestCard.shown(listOf("/usr/bin/rm", "\u202Efdp.exe", "a\u200Bb", "x\ty", "p\u2028q",
+            ShownCommand.shown(listOf("/usr/bin/rm", "\u202Efdp.exe", "a\u200Bb", "x\ty", "p\u2028q",
                 "z" + String(Character.toChars(0xE0041)))))
-        assertEquals("caf\u00e9", PasswordRequestCard.shown(listOf("caf\u00e9")).removeSurrounding("'"))
+        assertEquals("caf\u00e9", ShownCommand.shown(listOf("caf\u00e9")).removeSurrounding("'"))
     }
 }
