@@ -260,12 +260,13 @@ def _run_without_stdin(argv: list[str], password: bytearray, out: BinaryIO, err:
     return _relay_until_exit(process, password, out, err)
 
 
-def _run_at_prompt(argv: list[str], prompt: str, password: bytearray, out: BinaryIO, err: BinaryIO,
+def _run_at_prompt(argv: list[str], name: str, prompt: str, password: bytearray, out: BinaryIO, err: BinaryIO,
                    wait_s: float, env: dict[str, str] | None) -> int:
     """argv on a terminal of its own (programs like kinit read the password from their terminal, not stdin): the
     password is typed once, after prompt shows in its output. If prompt doesn't show within wait_s it is killed
     and nothing is typed; if it shows again after the password was typed (a wrong one), it is killed and the
-    password is not typed twice."""
+    password is not typed twice. name: what its messages call the command ("command 2 of 2, /usr/bin/ssh"), so
+    with --and a message about one command isn't read as being about another."""
     pid, fd = pty.fork()
     if pid == 0:  # the child: the pty is its terminal, stdin, stdout and stderr
         try:
@@ -284,7 +285,7 @@ def _run_at_prompt(argv: list[str], prompt: str, password: bytearray, out: Binar
                     os.kill(pid, signal.SIGKILL)
                     scrubber.flush()
                     os.waitpid(pid, 0)
-                    err.write(f"{argv[0]} didn't ask with {prompt!r} within {wait_s:g} s: stopped it, and "
+                    err.write(f"{name} didn't ask with {prompt!r} within {wait_s:g} s: stopped it, and "
                               "nothing was typed\n".encode())
                     err.flush()
                     return 1
@@ -302,7 +303,7 @@ def _run_at_prompt(argv: list[str], prompt: str, password: bytearray, out: Binar
                     os.kill(pid, signal.SIGKILL)
                     scrubber.flush()
                     os.waitpid(pid, 0)
-                    err.write(f"{argv[0]} asked again with {prompt!r} (a wrong password?): stopped it\n".encode())
+                    err.write(f"{name} asked again with {prompt!r} (a wrong password?): stopped it\n".encode())
                     err.flush()
                     return 1
                 if wanted in seen:
@@ -316,7 +317,7 @@ def _run_at_prompt(argv: list[str], prompt: str, password: bytearray, out: Binar
         os.close(fd)
     status = os.waitpid(pid, 0)[1]
     if not typed:
-        err.write(f"{argv[0]} ended without asking with {prompt!r}: nothing was typed\n".encode())
+        err.write(f"{name} ended without asking with {prompt!r}: nothing was typed\n".encode())
         err.flush()
     code = os.waitstatus_to_exitcode(status)
     return code if code >= 0 else 128 - code  # killed by a signal: as a shell reports it
@@ -337,12 +338,13 @@ def run_commands(commands: list[list[str]], password: bytearray, mode: Mode, pro
                 os.write(fd, password)  # the bytearray itself: a buffered writer would keep a copy
             finally:
                 os.close(fd)
-        for argv in commands:
+        for number, argv in enumerate(commands, 1):
             askpass = _Askpass(password) if uses_askpass(argv) else None
             env = askpass.env if askpass else None
             try:
                 if mode is Mode.PROMPT:
-                    code = _run_at_prompt(argv, prompt, password, out, err, prompt_wait_s, env)
+                    name = f"command {number} of {len(commands)}, {argv[0]}" if len(commands) > 1 else argv[0]
+                    code = _run_at_prompt(argv, name, prompt, password, out, err, prompt_wait_s, env)
                 elif mode is Mode.FILE:
                     code = _run_without_stdin([part.replace(PLACEHOLDER, path) for part in argv], password, out,
                                               err, env)

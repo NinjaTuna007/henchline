@@ -241,6 +241,14 @@ class Running(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn(b"ended without asking", err)
 
+    def test_with_and_the_message_names_which_command_it_means(self):
+        code, out, err = self.run_all([
+            python("import getpass; getpass.getpass('Password: '); print('in')"), python("print('after')")],
+            Mode.PROMPT, "Password:")
+        self.assertEqual(code, 0)
+        self.assertIn(b"command 2 of 2", err)
+        self.assertNotIn(b"command 1 of 2", err)
+
 
 class Askpass(unittest.TestCase):
     """sudo -A on this computer: its helper gets the password once from a one-shot socket; the command's stdin is
