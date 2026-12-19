@@ -13,8 +13,11 @@ import pty
 import selectors
 import shutil
 import signal
+import socket
+import struct
 import subprocess
 import tempfile
+import threading
 import time
 from pathlib import Path
 from typing import BinaryIO
@@ -25,6 +28,11 @@ from call.password_seal import wipe
 PLACEHOLDER = "{password_file}"  # in --file mode, replaced in every argument by the password file's path
 REMOVED = b"[password removed]"
 PROMPT_WAIT_S = 30  # --prompt: how long the command has to show its prompt before it is killed
+# sudo on this computer gets the password from this helper (sudo -A), which reads it from a one-shot socket: PAM may
+# let a face or a fingerprint in first, and then a sudo -S would leave the password on the command's stdin
+ASKPASS_HELPER = Path(__file__).resolve().parents[1] / "handsfree/henchline-askpass"
+ASKPASS_SOCKET_VARIABLE = "HENCHLINE_ASKPASS_SOCKET"
+REMOTE_RUNNERS = {"ssh"}  # a sudo after one of these runs on another computer, whose PAM this one can't see
 
 
 class NotAsked(Exception):
@@ -33,8 +41,9 @@ class NotAsked(Exception):
 
 def resolve_commands(commands: list[list[str]], mode: Mode, search_path: str | None) -> list[list[str]]:
     """The commands as they will be shown on the card and run: each program by its absolute path (resolve_program).
-    NotAsked, before anyone is asked, when a command is empty, when a `sudo -S` could skip reading the password
-    (no -k), or in FILE mode when there is no XDG_RUNTIME_DIR for the file or a command has no PLACEHOLDER."""
+    NotAsked, before anyone is asked, when a command is empty, when a sudo could skip reading the password
+    (_sudo_problem), or in FILE mode when there is no XDG_RUNTIME_DIR for the file or a command has no
+    PLACEHOLDER."""
     if not commands or not all(commands):
         raise NotAsked("each command needs at least its program")
     if mode is Mode.FILE:
@@ -45,9 +54,8 @@ def resolve_commands(commands: list[list[str]], mode: Mode, search_path: str | N
             raise NotAsked(f"--file puts the password file's path where {PLACEHOLDER} is, and a command has none")
     resolved = [[resolve_program(argv[0], search_path), *argv[1:]] for argv in commands]
     for argv in resolved:
-        if _sudo_may_skip_stdin(argv):
-            raise NotAsked("sudo -S without -k may use its cached credentials and not read the password, which would "
-                          "then go to the command it runs: add -k (sudo -S -k ...)")
+        if problem := _sudo_problem(argv):
+            raise NotAsked(problem)
     return resolved
 
 
@@ -56,38 +64,54 @@ SUDO_VALUED_LONG = {"--user", "--group", "--prompt", "--chdir", "--host", "--clo
                     "--other-user", "--command-timeout", "--chroot"}
 
 
-def _sudo_resets(options: list[str]) -> bool:
-    """Whether sudo's own options (the words after it) include -k or --reset-timestamp: read up to "--" or its
-    command, past each valued option's value, so a -k of the command's own (sort -k2) or of ssh's doesn't count."""
-    at = 0
+def _sudo_options(options: list[str]) -> set[str]:
+    """sudo's own short options among the words after it, long ones as their short forms (--askpass is -A,
+    --reset-timestamp -k, --stdin -S): read up to "--" or its command, past each valued option's value, so an
+    option of the command it runs (sort -k2) or of ssh doesn't count."""
+    long_forms = {"--askpass": "A", "--reset-timestamp": "k", "--stdin": "S"}
+    found, at = set(), 0
     while at < len(options) and options[at].startswith("-") and options[at] != "--":
         word = options[at]
         if word.startswith("--"):
-            if word == "--reset-timestamp":
-                return True
+            found |= {f"-{long_forms[word]}"} if word in long_forms else set()
             at += 2 if word in SUDO_VALUED_LONG else 1  # "--user=root" carries its value
             continue
         for j, letter in enumerate(word[1:], 1):
-            if letter == "k":
-                return True
+            found.add(f"-{letter}")
             if letter in SUDO_VALUED:
                 at += j == len(word) - 1  # its value is the next word, unless the cluster's rest is the value
                 break
         at += 1
-    return False
+    return found
 
 
-def _sudo_may_skip_stdin(argv: list[str]) -> bool:
-    """argv runs a sudo that may take the password from stdin (-S) without its own -k: with credentials cached from
-    an earlier sudo (the first of several --and commands, or on the remote end of `ssh host sudo -S`) it reads
-    nothing, and the password reaches the command it runs. Whether a sudo reads stdin is read broadly (a -S,
-    --stdin or short cluster with S anywhere after it); its -k only from its own options."""
+def _sudo_problem(argv: list[str]) -> str:
+    """Why a sudo in argv could fail to take the password, so the password would reach the command it runs; "" if
+    none. On this computer, sudo must be -A -k: PAM may let a face or fingerprint in, or a cached login, before
+    any password is read. After ssh, on another computer, -S needs -k: whether that sudo reads stdin is read
+    broadly (a -S, --stdin or short cluster with S anywhere after it), its -k only from its own options."""
     def reads_stdin(word: str) -> bool:
         return word == "--stdin" or (word.startswith("-") and not word.startswith("--") and "S" in word[1:])
-    for at, word in enumerate(argv):
-        if Path(word).name == "sudo" and any(map(reads_stdin, argv[at + 1:])) and not _sudo_resets(argv[at + 1:]):
-            return True
-    return False
+    names = [Path(word).name for word in argv]
+    for at, name in enumerate(names):
+        if name != "sudo":
+            continue
+        own = _sudo_options(argv[at + 1:])
+        if REMOTE_RUNNERS & set(names[:at]):
+            if any(map(reads_stdin, argv[at + 1:])) and "-k" not in own:
+                return ("a remote sudo -S without -k may use its cached login and not read the password, which "
+                        "would then go to the command it runs: add -k (ssh host sudo -S -k ...)")
+        elif not {"-A", "-k"} <= own:
+            return ("sudo on this computer may let a face, a fingerprint or a cached login in without reading the "
+                    "password, which would then go to the command it runs: use sudo -A -k ... (Henchline gives "
+                    "the password to sudo's askpass)")
+    return ""
+
+
+def _local_sudo(argv: list[str]) -> bool:
+    """argv runs sudo on this computer (not after ssh): it gets the password through askpass (_Askpass)."""
+    names = [Path(word).name for word in argv]
+    return any(name == "sudo" and not REMOTE_RUNNERS & set(names[:at]) for at, name in enumerate(names))
 
 
 def resolve_program(name: str, search_path: str | None) -> str:
@@ -198,6 +222,63 @@ def _relay(streams: dict[int, Scrubber]) -> None:
         scrubber.flush()
 
 
+class _Askpass:
+    """A one-shot unix socket (0600, in a 0700 folder under $XDG_RUNTIME_DIR) that hands the password to the first
+    process descended from this one that connects: sudo -A's helper (handsfree/henchline-askpass), run by the
+    command. sudo closes inherited descriptors above 2 before it runs the helper, so the socket's path goes in the
+    environment (env). A connection from anyone else (another program of the agent's, watching the folder) is
+    turned away and doesn't count. Closed, and its folder removed, by close()."""
+
+    def __init__(self, password: bytearray) -> None:
+        self.folder = tempfile.mkdtemp(prefix="henchline-askpass-", dir=os.environ["XDG_RUNTIME_DIR"])
+        self.path = os.path.join(self.folder, "socket")
+        self.listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.listener.bind(self.path)
+        os.chmod(self.path, 0o600)
+        self.listener.listen(4)
+        self.listener.settimeout(0.2)
+        self.password, self.done = password, threading.Event()
+        self.thread = threading.Thread(target=self._serve, daemon=True)
+        self.thread.start()
+        self.env = {**os.environ, "SUDO_ASKPASS": str(ASKPASS_HELPER), ASKPASS_SOCKET_VARIABLE: self.path}
+
+    def _serve(self) -> None:
+        while not self.done.is_set():
+            try:
+                connection, _ = self.listener.accept()
+            except (TimeoutError, OSError):
+                continue
+            with connection:
+                peer = struct.unpack("3i", connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED,
+                                                                 struct.calcsize("3i")))[0]
+                if not _descends_from(peer, os.getpid()):
+                    continue
+                connection.sendall(self.password)  # the bytearray itself: no copy of it is made
+                connection.sendall(b"\n")
+            self._shut()  # served once: a second connection finds no socket
+
+    def _shut(self) -> None:
+        self.done.set()
+        self.listener.close()
+        Path(self.path).unlink(missing_ok=True)
+
+    def close(self) -> None:
+        self._shut()
+        self.thread.join(2)
+        shutil.rmtree(self.folder, ignore_errors=True)
+
+
+def _descends_from(pid: int, ancestor: int) -> bool:
+    while pid > 1:
+        if pid == ancestor:
+            return True
+        try:  # the parent is the 4th field, after the command's name in parentheses (which may hold spaces)
+            pid = int(Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[1])
+        except (OSError, ValueError, IndexError):
+            return False
+    return False
+
+
 def _run_with_stdin(argv: list[str], password: bytearray, out: BinaryIO, err: BinaryIO) -> int:
     process = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     try:
@@ -218,14 +299,17 @@ def _relay_until_exit(process: subprocess.Popen, password: bytearray, out: Binar
     return process.wait()
 
 
-def _run_with_file(argv: list[str], path: str, password: bytearray, out: BinaryIO, err: BinaryIO) -> int:
-    process = subprocess.Popen([part.replace(PLACEHOLDER, path) for part in argv], stdin=subprocess.DEVNULL,
-                               stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+def _run_without_stdin(argv: list[str], password: bytearray, out: BinaryIO, err: BinaryIO,
+                       env: dict[str, str] | None) -> int:
+    """argv with nothing on its stdin (/dev/null: never the agent's own input either), for a password in a file or
+    from askpass."""
+    process = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               env=env)
     return _relay_until_exit(process, password, out, err)
 
 
 def _run_at_prompt(argv: list[str], prompt: str, password: bytearray, out: BinaryIO, err: BinaryIO,
-                   wait_s: float) -> int:
+                   wait_s: float, env: dict[str, str] | None) -> int:
     """argv on a terminal of its own (programs like kinit read the password from their terminal, not stdin): the
     password is typed once, after prompt shows in its output. If prompt doesn't show within wait_s it is killed
     and nothing is typed; if it shows again after the password was typed (a wrong one), it is killed and the
@@ -233,7 +317,7 @@ def _run_at_prompt(argv: list[str], prompt: str, password: bytearray, out: Binar
     pid, fd = pty.fork()
     if pid == 0:  # the child: the pty is its terminal, stdin, stdout and stderr
         try:
-            os.execv(argv[0], argv)
+            os.execve(argv[0], argv, os.environ if env is None else env)
         finally:
             os._exit(127)
     scrubber = Scrubber(password, out)
@@ -290,7 +374,8 @@ def run_commands(commands: list[list[str]], password: bytearray, mode: Mode, pro
                  err: BinaryIO, prompt_wait_s: float = PROMPT_WAIT_S) -> int:
     """Each command in order (no shell, in this process's folder and environment), given the password as mode
     says, its output copied to out and err with the password removed. Stops at the first that fails: its exit
-    code, else 0. In FILE mode the file is deleted when the last command ends, however it ends."""
+    code, else 0. In FILE mode the file is deleted when the last command ends, however it ends. A command with a
+    sudo on this computer gets the password through sudo's askpass only, once, and /dev/null on its stdin."""
     path = ""
     try:
         if mode is Mode.FILE:
@@ -301,12 +386,21 @@ def run_commands(commands: list[list[str]], password: bytearray, mode: Mode, pro
             finally:
                 os.close(fd)
         for argv in commands:
-            if mode is Mode.STDIN:
-                code = _run_with_stdin(argv, password, out, err)
-            elif mode is Mode.FILE:
-                code = _run_with_file(argv, path, password, out, err)
-            else:
-                code = _run_at_prompt(argv, prompt, password, out, err, prompt_wait_s)
+            askpass = _Askpass(password) if _local_sudo(argv) else None
+            env = askpass.env if askpass else None
+            try:
+                if mode is Mode.PROMPT:
+                    code = _run_at_prompt(argv, prompt, password, out, err, prompt_wait_s, env)
+                elif mode is Mode.FILE:
+                    code = _run_without_stdin([part.replace(PLACEHOLDER, path) for part in argv], password, out,
+                                              err, env)
+                elif askpass:
+                    code = _run_without_stdin(argv, password, out, err, env)
+                else:
+                    code = _run_with_stdin(argv, password, out, err)
+            finally:
+                if askpass:
+                    askpass.close()
             if code:
                 return code
         return 0

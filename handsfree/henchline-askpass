@@ -1,0 +1,38 @@
+#!/usr/bin/python3 -I
+"""sudo's askpass helper for `handsfree password` (call/password_commands.py): sudo -A runs this, with no
+arguments, when it needs the password. It reads the password once from the one-shot socket named in
+HENCHLINE_ASKPASS_SOCKET and prints it, with its newline, for sudo. Only the waiting `handsfree password` serves
+that socket, and only to its own command's processes."""
+
+import os
+import socket
+import sys
+
+SOCKET_VARIABLE = "HENCHLINE_ASKPASS_SOCKET"  # call/password_commands.ASKPASS_SOCKET_VARIABLE
+
+
+def main() -> int:
+    path = os.environ.get(SOCKET_VARIABLE, "")
+    if not path:
+        print(f"askpass: no {SOCKET_VARIABLE}: run by sudo -A under `handsfree password` only", file=sys.stderr)
+        return 1
+    password = bytearray()
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+            connection.connect(path)
+            while chunk := connection.recv(4096):
+                password += chunk
+        if not password:
+            print("askpass: the password was already given out, or refused to this process", file=sys.stderr)
+            return 1
+        os.write(sys.stdout.fileno(), password)
+        return 0
+    except OSError as exc:
+        print(f"askpass: {exc.strerror or exc}", file=sys.stderr)
+        return 1
+    finally:
+        password[:] = bytes(len(password))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

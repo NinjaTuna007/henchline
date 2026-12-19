@@ -4,6 +4,7 @@ password while keeping it out of their output."""
 import io
 import os
 import shutil
+import socket
 import sys
 import tempfile
 import time
@@ -56,28 +57,32 @@ class Preparing(unittest.TestCase):
             with self.assertRaisesRegex(NotAsked, str(program.parent)):
                 pc.resolve_commands([["/usr/bin/env"]], Mode.STDIN, None)
 
-    def test_sudo_reading_stdin_needs_k_wherever_it_is(self):
-        sudo = shutil.which("sudo")
-        if sudo is None:
-            self.skipTest("no sudo here")
-        search = os.path.dirname(sudo)
-        for argv in (["sudo", "-S", "true"], ["sudo", "-u", "kite", "-S", "true"], ["sudo", "--stdin", "id"],
-                     ["sudo", "--user", "root", "-S", "id"], ["sudo", "-nS", "id"],
-                     ["env", "LANG=C", "sudo", "-S", "id"], ["ssh", "kite", "sudo", "-S", "id"],
-                     ["sudo", "-S", "sort", "-k2", "f"], ["ssh", "-k", "kite", "sudo", "-S", "id"],
-                     ["sudo", "-u", "-k", "-S", "id"], ["sudo", "-S", "--user", "-k", "id"]):
-            if argv[0] != "sudo" and not shutil.which(argv[0]):
-                continue
-            with self.assertRaisesRegex(NotAsked, "add -k", msg=argv):
-                pc.resolve_commands([argv], Mode.STDIN, search + ":/usr/bin:/bin")
-        for argv in (["sudo", "-S", "-k", "true"], ["sudo", "-kS", "true"], ["sudo", "-Sk", "-u", "kite", "true"],
-                     ["sudo", "-S", "--reset-timestamp", "true"], ["sudo", "-u", "kite", "true"],
-                     ["env", "sudo", "-S", "-k", "id"], ["ssh", "kite", "sudo", "-Sk", "id"], ["env", "-S", "id"],
-                     ["sudo", "-u", "root", "-S", "-k", "id"], ["sudo", "--user=root", "-Sk", "id"],
-                     ["sudo", "-uroot", "-k", "-S", "id"]):
-            if argv[0] != "sudo" and not shutil.which(argv[0]):
-                continue
-            self.assertEqual(len(pc.resolve_commands([argv], Mode.STDIN, search + ":/usr/bin:/bin")), 1, argv)
+    def test_sudo_here_needs_askpass_and_k_and_a_remote_one_needs_k(self):
+        def refused(argv: list[str]) -> str:
+            try:
+                pc.resolve_commands([argv], Mode.STDIN, "/usr/bin:/bin")
+            except NotAsked as exc:
+                return str(exc)
+            return ""
+        runnable = [argv for argv in (
+            ["sudo", "-S", "-k", "id"], ["sudo", "-k", "id"], ["sudo", "-A", "id"], ["env", "sudo", "-S", "-k", "id"],
+            ["sudo", "-A", "sort", "-k2", "f"], ["sudo", "-u", "-k", "-A", "id"],
+        ) if shutil.which(argv[0])]
+        for argv in runnable:
+            self.assertIn("use sudo -A -k", refused(argv), argv)
+        for argv in (["sudo", "-A", "-k", "id"], ["sudo", "-Ak", "-u", "root", "id"],
+                     ["sudo", "--askpass", "--reset-timestamp", "id"], ["env", "LANG=C", "sudo", "-kA", "id"],
+                     ["sudo", "-uroot", "-kA", "id"]):
+            if shutil.which(argv[0]):
+                self.assertEqual(refused(argv), "", argv)
+        if not shutil.which("ssh"):
+            return
+        for argv in (["ssh", "kite", "sudo", "-S", "id"], ["ssh", "kite", "sudo", "-S", "sort", "-k2", "f"],
+                     ["ssh", "-k", "kite", "sudo", "-S", "id"], ["ssh", "kite", "sudo", "--user", "-k", "-S", "id"]):
+            self.assertIn("ssh host sudo -S -k", refused(argv), argv)
+        for argv in (["ssh", "kite", "sudo", "-S", "-k", "id"], ["ssh", "kite", "sudo", "-Sk", "id"],
+                     ["ssh", "kite", "sudo", "-u", "root", "-S", "-k", "id"], ["ssh", "kite", "id"]):
+            self.assertEqual(refused(argv), "", argv)
 
     def test_arguments_the_agent_could_change_are_named_per_command(self):
         folder = tempfile.mkdtemp(dir=sandbox.HOME)
@@ -225,6 +230,53 @@ class Running(unittest.TestCase):
         code, out, err = self.run_all([python("print('done')")], Mode.PROMPT, "Password:")
         self.assertEqual(code, 0)
         self.assertIn(b"ended without asking", err)
+
+
+class Askpass(unittest.TestCase):
+    """sudo -A on this computer: its helper gets the password once from a one-shot socket; the command's stdin is
+    /dev/null."""
+
+    def fake_sudo(self) -> str:
+        folder = Path(tempfile.mkdtemp(dir=sandbox.HOME))
+        sudo = folder / "sudo"
+        sudo.write_text("""#!/bin/sh
+p=$("$SUDO_ASKPASS"); echo "first ${#p}"
+if "$SUDO_ASKPASS" >/dev/null 2>&1; then echo "second served"; else echo "second refused"; fi
+if [ -e "$HENCHLINE_ASKPASS_SOCKET" ]; then echo "socket there"; else echo "socket gone"; fi
+read line; echo "stdin [$line] $?"
+""")
+        sudo.chmod(0o755)
+        return str(sudo)
+
+    def test_the_helper_is_served_once_and_the_command_reads_nothing_on_stdin(self):
+        out, err = io.BytesIO(), io.BytesIO()
+        code = pc.run_commands([[self.fake_sudo(), "-A", "-k", "id"]], bytearray(b"hunter2"), Mode.STDIN, "", out,
+                               err)
+        self.assertEqual(code, 0, err.getvalue())
+        self.assertEqual(out.getvalue(), b"first 7\nsecond refused\nsocket gone\nstdin [] 1\n")
+        self.assertEqual(list(Path(os.environ["XDG_RUNTIME_DIR"]).glob("henchline-askpass-*")), [])
+
+    def test_sudo_is_pointed_at_the_helper_the_pam_rule_knows(self):
+        # This computer's PAM drops face and fingerprint only for a SUDO_ASKPASS ending in /henchline-askpass
+        server = pc._Askpass(bytearray(b"hunter2"))
+        self.addCleanup(server.close)
+        self.assertTrue(server.env["SUDO_ASKPASS"].endswith("/henchline-askpass"))
+        self.assertTrue(os.access(server.env["SUDO_ASKPASS"], os.X_OK))
+
+    def test_a_process_outside_the_command_is_turned_away_and_doesnt_count(self):
+        server = pc._Askpass(bytearray(b"hunter2"))
+        self.addCleanup(server.close)
+        with mock.patch.object(pc, "_descends_from", lambda pid, ancestor: False):
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as stranger:
+                stranger.connect(server.path)
+                self.assertEqual(stranger.recv(64), b"")
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as helper:  # this test process is its own descendant
+            helper.connect(server.path)
+            self.assertEqual(helper.recv(64), b"hunter2\n")
+        server.thread.join(2)
+        self.assertFalse(os.path.exists(server.path))
+        server.close()
+        self.assertFalse(os.path.exists(server.folder))
 
 
 if __name__ == "__main__":
