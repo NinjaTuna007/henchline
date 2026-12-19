@@ -557,6 +557,7 @@ def _ask_and_run(args: list[str]) -> int:
     log(HANDSFREE_LOG, f"{speaker.agent} asked the phone for a password ({request_id[:8]})")
     try:
         # Only WHY goes in the text (it may leave by ntfy): the commands are shown on the card, over the signed API
+        # The app looks for the card again on a text starting "Needs a password:" (PasswordRequestCard.ASKING_TEXT)
         if text(f"Needs a password: {why}. Answer it in Henchline within {password_requests.LIFETIME_S // 60} "
                 "minutes.", as_session=speaker.session):
             print("the phone wasn't told; the card still shows when Henchline is opened")

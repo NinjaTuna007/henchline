@@ -281,6 +281,7 @@ object HostPush {
     /** The same, by the computer's id and name (a reply whose computer can't be read now still says so). */
     fun postText(context: Context, hostId: String, label: String, agent: String, session: String, text: String,
                  all: List<String> = emptyList()) {
+        if (android.os.Build.VERSION.SDK_INT >= MultiHost.MIN_SDK) PasswordRequestCard.textArrived(text)
         val mine = all.takeLast(MAX_MINE)  // the latest replies typed in it: the notification stays short
         val name = IncomingActivity.nameOf(agent)
         val id = "$hostId $session".hashCode()
