@@ -75,11 +75,19 @@ class PasswordRequestCard(
         body.addView(line("For: ${request.optString("for")}", R.color.text, 15f))
         val folder = ShownCommand.visible(request.optString("folder"))
         val prompt = ShownCommand.visible(request.optString("prompt"))
+        // A sudo on the laptop gets it through its askpass (handsfree/henchline-askpass), never on stdin
+        val askpass = (0 until commands.length()).any { i ->
+            val words = commands.optJSONArray(i) ?: JSONArray()
+            val argv = (0 until words.length()).map { words.optString(it) }
+            argv.any { it.substringAfterLast('/') == "sudo" } &&
+                argv.any { it == "--askpass" || (it.startsWith("-") && !it.startsWith("--") && 'A' in it) }
+        }
         body.addView(line("On ${host.label}, in $folder", R.color.muted, 13f, 4))
         body.addView(line(when (request.optString("mode")) {
             "file" -> "The password is written to a private file, whose path replaces {password_file}."
             "prompt" -> "The password is typed once the command shows “$prompt”."
-            else -> "The password goes to the command's input."
+            else -> if (askpass) "The password goes to sudo when it asks (sudo -A); the command's input gets nothing."
+                else "The password goes to the command's input."
         } + if (commands.length() > 1) " The commands run in order and stop at the first that fails." else "",
             R.color.muted, 13f, 4))
         for (i in 0 until commands.length()) {
@@ -219,6 +227,40 @@ class PasswordRequestCard(
         private val showing = AtomicBoolean()
         private val looking = AtomicBoolean()
         private val settled: MutableSet<String> = java.util.Collections.synchronizedSet(mutableSetOf())
+        // Computers whose description was looked at again because the one kept names no password key: once each,
+        // until a text asks for a password again
+        private val refreshed: MutableSet<String> = java.util.Collections.synchronizedSet(mutableSetOf())
+
+        /** How `handsfree password` starts its text to the phone (handsfree.py): such a text means a computer
+         *  has a request now, so one whose kept description names no key is looked at again. */
+        const val ASKING_TEXT = "Needs a password:"
+
+        /** A text from a computer arrived: if it asks for a password, the next look may refresh descriptions. */
+        fun textArrived(text: String) {
+            if (text.startsWith(ASKING_TEXT)) refreshed.clear()
+        }
+
+        /** host's password key and the host as kept: when its kept description names none (saved before the
+         *  computer had one), refresh it once (as Settings' Check now does) and use the new one. null when it
+         *  still names none, or the refresh failed. */
+        internal fun withKey(host: Host, refresh: (Host) -> Host?): Pair<Host, ByteArray>? {
+            keyOf(host)?.let { return host to it }
+            if (!refreshed.add(host.hostId)) return null
+            val fresh = try { refresh(host) } catch (e: Exception) { null } ?: return null
+            return keyOf(fresh)?.let { fresh to it }
+        }
+
+        private fun keyOf(host: Host): ByteArray? =
+            try { HostDescriptor.passwordKey(JSONObject(host.descriptor)) } catch (e: Exception) { null }
+
+        /** The same look HostRefresh makes (signed /api/v1/capabilities, kept only if it still applies): the host
+         *  as kept now. */
+        private fun lookAgain(host: Host, registry: HostRegistry): Host? {
+            HostRefresh.look(host, registry, { HostKeys.load("host", it.hostId) }) { h, key ->
+                HostClient(h, key).refresh()
+            }
+            return registry.get(host.hostId)
+        }
 
         /** Ask each paired computer that names a password key for its waiting requests (off the main thread), and
          *  show the first one not yet answered here. Nothing while a card is up or a look is under way. */
@@ -227,7 +269,7 @@ class PasswordRequestCard(
             if (!looking.compareAndSet(false, true)) return
             Thread {
                 try {
-                    val found = firstWaiting(HostRegistry.of(activity).all())
+                    val found = firstWaiting(HostRegistry.of(activity))
                     if (found != null) activity.runOnUiThread {
                         if (!activity.isFinishing && !activity.isDestroyed && !showing.get()) {
                             PasswordRequestCard(activity, found.host, found.key, found.hostKey, found.request).show()
@@ -241,12 +283,10 @@ class PasswordRequestCard(
 
         private class Waiting(val host: Host, val key: RequestKey, val hostKey: ByteArray, val request: JSONObject)
 
-        private fun firstWaiting(hosts: List<Host>): Waiting? {
-            for (host in hosts) {
-                if (host.revocationPending) continue
-                val hostKey = try { HostDescriptor.passwordKey(JSONObject(host.descriptor)) } catch (e: Exception) {
-                    null
-                } ?: continue
+        private fun firstWaiting(registry: HostRegistry): Waiting? {
+            for (kept in registry.all()) {
+                if (kept.revocationPending) continue
+                val (host, hostKey) = withKey(kept) { lookAgain(it, registry) } ?: continue
                 val key = HostKeys.load("host", host.hostId) ?: continue
                 val answer = try {
                     HostClient(host, key).call("GET", listOf("api", "v1", "password-requests"))

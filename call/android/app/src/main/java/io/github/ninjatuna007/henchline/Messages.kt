@@ -10,6 +10,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.graphics.drawable.Icon
+import android.os.Build
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -35,6 +36,7 @@ object Messages {
 
     /** An agent's message: shown with the last few of the conversation, and a reply box. */
     fun show(context: Context, agent: String, session: String, text: String, tid: String = "") {
+        if (Build.VERSION.SDK_INT >= MultiHost.MIN_SDK) PasswordRequestCard.textArrived(text)
         // Once: it may come both as a push and from the app's own catch-up (Messages.catchUp)
         val line = JSONObject().put("from", IncomingActivity.nameOf(agent)).put("text", text).put("mine", false)
         if (tid.isNotEmpty()) line.put("tid", tid)
