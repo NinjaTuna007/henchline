@@ -24,6 +24,14 @@ class ShownCommandTest {
         assertTrue(anything("/usr/bin/sudo", "-S", "xargs", "rm"))
     }
 
+    @Test fun sshWithARemoteCommandRunsAnything() {
+        assertTrue(anything("/usr/bin/ssh", "kite", "sudo -S -k id"))
+        assertTrue(anything("/usr/bin/ssh", "-A", "-p", "2222", "-o", "BatchMode=yes", "kite", "id"))
+        assertTrue(anything("/usr/bin/env", "ssh", "-p2222", "kite", "uptime"))
+        assertFalse(anything("/usr/bin/ssh", "-p", "2222", "kite"))  // a login: no command named
+        assertFalse(anything("/usr/bin/ssh", "-A", "kite"))
+    }
+
     @Test fun aNamedProgramDoesNot() {
         assertFalse(anything("/usr/bin/sudo", "-S", "apt", "install", "foo"))
         assertFalse(anything("/usr/bin/sudo", "-S", "-u", "bash", "apt"))  // bash is -u's value: the user

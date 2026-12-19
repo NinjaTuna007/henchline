@@ -75,19 +75,11 @@ class PasswordRequestCard(
         body.addView(line("For: ${request.optString("for")}", R.color.text, 15f))
         val folder = ShownCommand.visible(request.optString("folder"))
         val prompt = ShownCommand.visible(request.optString("prompt"))
-        // A sudo on the laptop gets it through its askpass (handsfree/henchline-askpass), never on stdin
-        val askpass = (0 until commands.length()).any { i ->
-            val words = commands.optJSONArray(i) ?: JSONArray()
-            val argv = (0 until words.length()).map { words.optString(it) }
-            argv.any { it.substringAfterLast('/') == "sudo" } &&
-                argv.any { it == "--askpass" || (it.startsWith("-") && !it.startsWith("--") && 'A' in it) }
-        }
         body.addView(line("On ${host.label}, in $folder", R.color.muted, 13f, 4))
         body.addView(line(when (request.optString("mode")) {
             "file" -> "The password is written to a private file, whose path replaces {password_file}."
             "prompt" -> "The password is typed once the command shows “$prompt”."
-            else -> if (askpass) "The password goes to sudo when it asks (sudo -A); the command's input gets nothing."
-                else "The password goes to the command's input."
+            else -> "The password goes to the command's input."
         } + if (commands.length() > 1) " The commands run in order and stop at the first that fails." else "",
             R.color.muted, 13f, 4))
         for (i in 0 until commands.length()) {
@@ -96,6 +88,10 @@ class PasswordRequestCard(
             body.addView(codeBlock(activity, ShownCommand.shown(argv)),
                 LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(10) })
+            // A sudo on the computer itself takes it through its askpass, as the computer says per command
+            if (request.optJSONArray("askpass")?.optBoolean(i) == true) body.addView(line(
+                "Here sudo takes the password when it asks (sudo -A); this command's input gets nothing.",
+                R.color.muted, 13f, 4))
             val changeable = request.optJSONArray("writable")?.optJSONArray(i) ?: JSONArray()
             for (j in 0 until changeable.length()) {
                 val path = ShownCommand.shown(listOf(changeable.optString(j)))
