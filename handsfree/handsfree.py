@@ -550,7 +550,9 @@ def _ask_and_run(args: list[str]) -> int:
     try:
         request_id = password_requests.register(
             asker=speaker.spoken(), folder=folder, why=why, commands=commands,
-            writable=password_commands.writable_paths(commands, folder), mode=mode, prompt=prompt, now=time.time())
+            writable=password_commands.writable_paths(commands, folder),
+            askpass=[password_commands.uses_askpass(argv) for argv in commands], mode=mode, prompt=prompt,
+            now=time.time())
     except RuntimeError as exc:
         print(f"not asked: {exc}")
         return 1

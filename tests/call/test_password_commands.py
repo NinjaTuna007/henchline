@@ -80,9 +80,19 @@ class Preparing(unittest.TestCase):
         for argv in (["ssh", "kite", "sudo", "-S", "id"], ["ssh", "kite", "sudo", "-S", "sort", "-k2", "f"],
                      ["ssh", "-k", "kite", "sudo", "-S", "id"], ["ssh", "kite", "sudo", "--user", "-k", "-S", "id"]):
             self.assertIn("ssh host sudo -S -k", refused(argv), argv)
+        for argv in (["ssh", "kite", "sudo -S id"], ["ssh", "kite", "cd /srv && sudo -S make install"],
+                     ["ssh", "-A", "kite", "sudo -S", "id"]):
+            self.assertIn("ssh host sudo -S -k", refused(argv), argv)  # the remote shell splits it
+        self.assertIn("can't be read", refused(["ssh", "kite", "echo 'unclosed"]))
         for argv in (["ssh", "kite", "sudo", "-S", "-k", "id"], ["ssh", "kite", "sudo", "-Sk", "id"],
-                     ["ssh", "kite", "sudo", "-u", "root", "-S", "-k", "id"], ["ssh", "kite", "id"]):
+                     ["ssh", "kite", "sudo", "-u", "root", "-S", "-k", "id"], ["ssh", "kite", "id"],
+                     ["ssh", "kite", "sudo -S -k id"], ["ssh", "-A", "kite", "sudo", "-S", "-k", "id"]):
             self.assertEqual(refused(argv), "", argv)
+
+    def test_only_a_sudo_on_this_computer_takes_askpass(self):
+        self.assertEqual([pc.uses_askpass(argv) for argv in (
+            ["/usr/bin/sudo", "-A", "-k", "id"], ["/usr/bin/env", "sudo", "-A", "-k", "id"],
+            ["/usr/bin/ssh", "-A", "kite", "sudo", "-S", "-k", "id"], ["/usr/bin/id"])], [True, True, False, False])
 
     def test_arguments_the_agent_could_change_are_named_per_command(self):
         folder = tempfile.mkdtemp(dir=sandbox.HOME)
@@ -262,6 +272,13 @@ read line; echo "stdin [$line] $?"
         self.addCleanup(server.close)
         self.assertTrue(server.env["SUDO_ASKPASS"].endswith("/henchline-askpass"))
         self.assertTrue(os.access(server.env["SUDO_ASKPASS"], os.X_OK))
+
+    def test_a_broken_listener_ends_the_server_rather_than_spinning(self):
+        server = pc._Askpass(bytearray(b"hunter2"))
+        self.addCleanup(server.close)
+        server.listener.close()  # accept now fails with OSError at once, every time
+        server.thread.join(2)
+        self.assertFalse(server.thread.is_alive())
 
     def test_a_process_outside_the_command_is_turned_away_and_doesnt_count(self):
         server = pc._Askpass(bytearray(b"hunter2"))

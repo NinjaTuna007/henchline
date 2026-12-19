@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import pty
+import shlex
 import selectors
 import shutil
 import signal
@@ -30,6 +31,9 @@ REMOVED = b"[password removed]"
 PROMPT_WAIT_S = 30  # --prompt: how long the command has to show its prompt before it is killed
 # sudo on this computer gets the password from this helper (sudo -A), which reads it from a one-shot socket: PAM may
 # let a face or a fingerprint in first, and then a sudo -S would leave the password on the command's stdin
+# Its file name is matched by this computer's PAM rule (~/pc_diagnostics/scripts/pam-henchline-password-run.sh,
+# HELPER_NAME), which turns face and fingerprint off for a sudo whose SUDO_ASKPASS ends in it: renaming it here
+# alone silently brings them back
 ASKPASS_HELPER = Path(__file__).resolve().parents[1] / "handsfree/henchline-askpass"
 ASKPASS_SOCKET_VARIABLE = "HENCHLINE_ASKPASS_SOCKET"
 REMOTE_RUNNERS = {"ssh"}  # a sudo after one of these runs on another computer, whose PAM this one can't see
@@ -89,9 +93,15 @@ def _sudo_problem(argv: list[str]) -> str:
     """Why a sudo in argv could fail to take the password, so the password would reach the command it runs; "" if
     none. On this computer, sudo must be -A -k: PAM may let a face or fingerprint in, or a cached login, before
     any password is read. After ssh, on another computer, -S needs -k: whether that sudo reads stdin is read
-    broadly (a -S, --stdin or short cluster with S anywhere after it), its -k only from its own options."""
+    broadly (a -S, --stdin or short cluster with S anywhere after it), its -k only from its own options. ssh
+    hands its remote command to a shell there, so the words after it are read split as that shell would split
+    them (`ssh host 'sudo -S id'` is checked as ssh host sudo -S id); a word that won't split is refused."""
     def reads_stdin(word: str) -> bool:
         return word == "--stdin" or (word.startswith("-") and not word.startswith("--") and "S" in word[1:])
+    try:
+        argv = _as_remote_shell_reads(argv)
+    except ValueError as exc:
+        return f"a word after ssh can't be read as its remote shell would read it ({exc}): give it as separate words"
     names = [Path(word).name for word in argv]
     for at, name in enumerate(names):
         if name != "sudo":
@@ -108,8 +118,16 @@ def _sudo_problem(argv: list[str]) -> str:
     return ""
 
 
-def _local_sudo(argv: list[str]) -> bool:
-    """argv runs sudo on this computer (not after ssh): it gets the password through askpass (_Askpass)."""
+def _as_remote_shell_reads(argv: list[str]) -> list[str]:
+    """argv with every word after the first ssh split as the remote shell would (shlex); ValueError if one won't."""
+    names = [Path(word).name for word in argv]
+    first = next((at for at, name in enumerate(names) if name in REMOTE_RUNNERS), len(argv))
+    return argv[:first + 1] + [part for word in argv[first + 1:] for part in shlex.split(word)]
+
+
+def uses_askpass(argv: list[str]) -> bool:
+    """argv runs sudo on this computer (not after ssh): it gets the password through askpass (_Askpass), and the
+    card says so under it."""
     names = [Path(word).name for word in argv]
     return any(name == "sudo" and not REMOTE_RUNNERS & set(names[:at]) for at, name in enumerate(names))
 
@@ -246,8 +264,10 @@ class _Askpass:
         while not self.done.is_set():
             try:
                 connection, _ = self.listener.accept()
-            except (TimeoutError, OSError):
+            except TimeoutError:  # a look at done every 0.2 s
                 continue
+            except OSError:  # the socket is closed or broken: nothing more can be served
+                return
             with connection:
                 peer = struct.unpack("3i", connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED,
                                                                  struct.calcsize("3i")))[0]
@@ -386,7 +406,7 @@ def run_commands(commands: list[list[str]], password: bytearray, mode: Mode, pro
             finally:
                 os.close(fd)
         for argv in commands:
-            askpass = _Askpass(password) if _local_sudo(argv) else None
+            askpass = _Askpass(password) if uses_askpass(argv) else None
             env = askpass.env if askpass else None
             try:
                 if mode is Mode.PROMPT:
