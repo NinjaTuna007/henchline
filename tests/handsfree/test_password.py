@@ -100,13 +100,13 @@ class AskingFromThePhone(unittest.TestCase):
         self.assertTrue(out.rstrip().endswith("refused"))
 
     def test_an_empty_password_is_refused_before_anything_runs(self):
-        def empty(request):  # what the server would refuse: sealed here past its length check
+        def empty(request):  # what the app and the server refuse: written here past the server's check
             sealed = pr.seal(self.password_key, b"", pr.aad_of(request["id"], request["commands"]))
             path = pr.PASSWORD_REQUESTS / f"{request['id']}.json"
             path.write_text(json.dumps({**json.loads(path.read_text()), "sealed": sealed.hex()}))
         code, out, _ = self.ask(["--for", "test", "--", *READS_ITS_INPUT], empty)
         self.assertEqual(code, 1)
-        self.assertIn("not run: the password was empty", out)
+        self.assertIn("not run: a sealed password is", out)  # the seal of an empty password is too short to open
         self.assertNotIn("length", out)
 
     def test_a_seal_for_other_commands_is_not_run(self):

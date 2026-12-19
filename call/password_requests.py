@@ -51,6 +51,7 @@ HOST_KEY_NAME = "host.x25519"  # beside host.json's key_file (host.ed25519)
 SEAL_INFO = b"henchline password v1"
 EPHEMERAL_BYTES, NONCE_BYTES, TAG_BYTES = 32, 12, 16
 MAX_PASSWORD_BYTES = 1024
+MIN_SEALED_BYTES = EPHEMERAL_BYTES + NONCE_BYTES + 1 + TAG_BYTES  # a password of one byte: an empty one is refused
 MAX_SEALED_BYTES = EPHEMERAL_BYTES + NONCE_BYTES + MAX_PASSWORD_BYTES + TAG_BYTES
 REQUEST_ID = re.compile(r"[0-9a-f]{32}")
 PLACEHOLDER = "{password_file}"  # in --file mode, replaced in every argument by the password file's path
@@ -139,8 +140,8 @@ def seal(host_public: bytes, password: bytes, aad: bytes, ephemeral: X25519Priva
 def open_sealed(host_key: X25519PrivateKey, sealed: bytes, aad: bytes) -> bytearray:
     """The password in a seal made for host_key and aad, in a bytearray the caller overwrites once it is used.
     ValueError when the seal is malformed, for another key, or for other associated data."""
-    if not EPHEMERAL_BYTES + NONCE_BYTES + TAG_BYTES <= len(sealed) <= MAX_SEALED_BYTES:
-        raise ValueError("the sealed password has the wrong length")
+    if not MIN_SEALED_BYTES <= len(sealed) <= MAX_SEALED_BYTES:
+        raise ValueError(f"a sealed password is {MIN_SEALED_BYTES}..{MAX_SEALED_BYTES} bytes")
     ephemeral_public = sealed[:EPHEMERAL_BYTES]
     nonce = sealed[EPHEMERAL_BYTES:EPHEMERAL_BYTES + NONCE_BYTES]
     body, tag = sealed[EPHEMERAL_BYTES + NONCE_BYTES:-TAG_BYTES], sealed[-TAG_BYTES:]
@@ -172,12 +173,12 @@ def _path_of(request_id: str) -> Path:
     return PASSWORD_REQUESTS / f"{request_id}.json"
 
 
-def register(agent: str, session: str, asker: str, folder: str, why: str, commands: list[list[str]], mode: Mode,
-             prompt: str, now: float) -> str:
+def register(*, asker: str, folder: str, why: str, commands: list[list[str]], mode: Mode, prompt: str,
+             now: float) -> str:
     """A new pending request: its id. asker: the agent as the crew names it ("Claude, in henchline"). folder: where
     the commands run. commands: as `prepare` returned them."""
     request_id = secrets.token_hex(16)
-    write_json(_path_of(request_id), {"id": request_id, "agent": agent, "session": session, "asker": asker,
+    write_json(_path_of(request_id), {"id": request_id, "asker": asker,
                                       "folder": folder, "for": why, "commands": commands, "mode": mode.value,
                                       "prompt": prompt, "created_at": now, "expires_at": now + LIFETIME_S},
                private=True)
@@ -188,27 +189,30 @@ def forget(request_id: str) -> None:
     _path_of(request_id).unlink(missing_ok=True)
 
 
+def _waiting(record: dict, now: float) -> bool:
+    """Whether a request's record still waits for an answer: not answered, not expired."""
+    return "sealed" not in record and "refused" not in record and now < record["expires_at"]
+
+
 def _open_request(request_id: str, now: float) -> dict | None:
-    """The request if it waits for an answer now: known, not answered, not expired."""
+    """The request if it waits for an answer now (known, not answered, not expired), else None."""
     try:
         record = read_json(_path_of(request_id))
     except ValueError:
         return None
-    if not record or "sealed" in record or "refused" in record or now >= float(record.get("expires_at", 0)):
-        return None
-    return record
+    return record if record and _waiting(record, now) else None
 
 
 def pending(now: float) -> list[dict]:
     """The requests waiting for an answer, oldest first, as the phone lists them. An expired one whose process is
-    gone (killed before it could clean up) is deleted here."""
+    gone (killed before it could clean up), or a file that isn't a request, is deleted here."""
     found = []
     for path in PASSWORD_REQUESTS.glob("*.json"):
         record = read_json(path)
-        if now >= float(record.get("expires_at", 0)) + ANSWER_GRACE_S:
+        if "expires_at" not in record or now >= record["expires_at"] + ANSWER_GRACE_S:
             path.unlink(missing_ok=True)
-        elif (request := _open_request(path.stem, now)) is not None:
-            found.append(request)
+        elif _waiting(record, now):
+            found.append(record)
     found.sort(key=lambda r: r["created_at"])
     return [{"id": r["id"], "asker": r["asker"], "folder": r["folder"], "for": r["for"], "commands": r["commands"],
              "mode": r["mode"], "prompt": r["prompt"], "expires_at": r["expires_at"]} for r in found]
@@ -227,9 +231,8 @@ def _answer(request_id: str, fields: dict, now: float) -> bool:
 def answer_sealed(request_id: str, sealed: bytes, now: float) -> bool:
     """The phone's sealed password, kept for the waiting process. False when the request isn't waiting (unknown,
     answered or expired); ValueError when the seal's length can't be one of a password (empty, or too long)."""
-    if not EPHEMERAL_BYTES + NONCE_BYTES + TAG_BYTES < len(sealed) <= MAX_SEALED_BYTES:
-        raise ValueError(f"a sealed password is {EPHEMERAL_BYTES + NONCE_BYTES + TAG_BYTES + 1}.."
-                         f"{MAX_SEALED_BYTES} bytes")
+    if not MIN_SEALED_BYTES <= len(sealed) <= MAX_SEALED_BYTES:
+        raise ValueError(f"a sealed password is {MIN_SEALED_BYTES}..{MAX_SEALED_BYTES} bytes")
     return _answer(request_id, {"sealed": sealed.hex()}, now)
 
 
@@ -247,22 +250,19 @@ class Outcome(enum.Enum):
 
 def wait_for_answer(request_id: str, clock: Callable[[], float] = time.time,
                     sleep: Callable[[float], None] = time.sleep) -> tuple[Outcome, bytes]:
-    """Wait for the phone: (SEALED, the seal) or (REFUSED | EXPIRED | GONE, b""). The request is deleted whatever
-    the outcome, so it is answered at most once and the seal is read at most once."""
-    try:
-        while True:
-            record = read_json(_path_of(request_id))
-            if not record:
-                return Outcome.GONE, b""
-            if "sealed" in record:
-                return Outcome.SEALED, bytes.fromhex(record["sealed"])
-            if record.get("refused"):
-                return Outcome.REFUSED, b""
-            if clock() >= float(record["expires_at"]) + ANSWER_GRACE_S:
-                return Outcome.EXPIRED, b""
-            sleep(1)
-    finally:
-        forget(request_id)
+    """Wait for the phone: (SEALED, the seal) or (REFUSED | EXPIRED | GONE, b""). The caller deletes the request
+    (forget) once this returns, or if it is interrupted."""
+    while True:
+        record = read_json(_path_of(request_id))
+        if not record:
+            return Outcome.GONE, b""
+        if "sealed" in record:
+            return Outcome.SEALED, bytes.fromhex(record["sealed"])
+        if "refused" in record:
+            return Outcome.REFUSED, b""
+        if clock() >= record["expires_at"] + ANSWER_GRACE_S:
+            return Outcome.EXPIRED, b""
+        sleep(1)
 
 
 # ---- running the commands ----------------------------------------------------------------------------------------
@@ -272,6 +272,8 @@ def prepare(commands: list[list[str]], mode: Mode, search_path: str | None) -> l
     Refused when a command is empty, or in FILE mode when a command has no PLACEHOLDER to put the file's path in."""
     if not commands or not all(commands):
         raise Refused("each command needs at least its program")
+    if mode is Mode.FILE and not os.path.isdir(os.environ.get("XDG_RUNTIME_DIR") or "/nonexistent"):
+        raise Refused("XDG_RUNTIME_DIR isn't set, so there is no private place for the password file")
     if mode is Mode.FILE and not all(any(PLACEHOLDER in part for part in argv) for argv in commands):
         raise Refused(f"--file puts the password file's path where {PLACEHOLDER} is, and a command has none")
     return [[resolve_program(argv[0], search_path), *argv[1:]] for argv in commands]
@@ -296,7 +298,7 @@ class Scrubber:
     """One output stream with the password replaced by REMOVED, also when it is split across chunks: the end of a
     chunk that could be the start of the password is held back until the next chunk (or flush) settles it."""
 
-    def __init__(self, password: bytes | bytearray, out: BinaryIO):
+    def __init__(self, password: bytes | bytearray, out: BinaryIO) -> None:
         self.password, self.out = password, out
         self.held = bytearray()
 
@@ -352,10 +354,10 @@ def _run_with_stdin(argv: list[str], password: bytearray, out: BinaryIO, err: Bi
         pass
     finally:
         process.stdin.close()
-    return _relayed(process, password, out, err)
+    return _relay_until_exit(process, password, out, err)
 
 
-def _relayed(process: subprocess.Popen, password: bytearray, out: BinaryIO, err: BinaryIO) -> int:
+def _relay_until_exit(process: subprocess.Popen, password: bytearray, out: BinaryIO, err: BinaryIO) -> int:
     """process's stdout and stderr copied to out and err without the password, until it ends: its exit code."""
     _relay({process.stdout.fileno(): Scrubber(password, out), process.stderr.fileno(): Scrubber(password, err)})
     process.stdout.close()
@@ -366,14 +368,15 @@ def _relayed(process: subprocess.Popen, password: bytearray, out: BinaryIO, err:
 def _run_with_file(argv: list[str], path: str, password: bytearray, out: BinaryIO, err: BinaryIO) -> int:
     process = subprocess.Popen([part.replace(PLACEHOLDER, path) for part in argv], stdin=subprocess.DEVNULL,
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    return _relayed(process, password, out, err)
+    return _relay_until_exit(process, password, out, err)
 
 
 def _run_at_prompt(argv: list[str], prompt: str, password: bytearray, out: BinaryIO, err: BinaryIO,
                    wait_s: float) -> int:
     """argv on a terminal of its own (programs like kinit read the password from their terminal, not stdin): the
     password is typed once, after prompt shows in its output. If prompt doesn't show within wait_s it is killed
-    and nothing is typed."""
+    and nothing is typed; if it shows again after the password was typed (a wrong one), it is killed and the
+    password is not typed twice."""
     pid, fd = pty.fork()
     if pid == 0:  # the child: the pty is its terminal, stdin, stdout and stderr
         try:
@@ -405,13 +408,20 @@ def _run_at_prompt(argv: list[str], prompt: str, password: bytearray, out: Binar
                 if not chunk:
                     break
                 scrubber.feed(chunk)
-                if not typed:
-                    seen += chunk
-                    if wanted in seen:
-                        os.write(fd, password)
-                        os.write(fd, b"\n")
-                        typed = True
-                    del seen[:max(0, len(seen) - len(wanted))]  # enough to find a prompt split across reads
+                seen += chunk
+                if wanted in seen and typed:  # asked again: the password was wrong, and it would wait forever
+                    os.kill(pid, signal.SIGKILL)
+                    scrubber.flush()
+                    os.waitpid(pid, 0)
+                    err.write(f"{argv[0]} asked again with {prompt!r} (a wrong password?): stopped it\n".encode())
+                    err.flush()
+                    return 1
+                if wanted in seen:
+                    os.write(fd, password)
+                    os.write(fd, b"\n")
+                    typed = True
+                    seen.clear()  # what follows is the command's own, looked at for a second prompt
+                del seen[:max(0, len(seen) - len(wanted))]  # enough to find a prompt split across reads
         scrubber.flush()
     finally:
         os.close(fd)
@@ -431,10 +441,8 @@ def run_commands(commands: list[list[str]], password: bytearray, mode: Mode, pro
     path = ""
     try:
         if mode is Mode.FILE:
-            runtime = os.environ.get("XDG_RUNTIME_DIR", "")
-            if not runtime or not os.path.isdir(runtime):
-                raise Refused("XDG_RUNTIME_DIR isn't set, so there is no private place for the password file")
-            fd, path = tempfile.mkstemp(prefix="henchline-password-", dir=runtime)  # 0600
+            # prepare checked XDG_RUNTIME_DIR before the user was asked
+            fd, path = tempfile.mkstemp(prefix="henchline-password-", dir=os.environ["XDG_RUNTIME_DIR"])  # 0600
             with os.fdopen(fd, "wb") as file:
                 file.write(password)
         for argv in commands:
@@ -448,5 +456,5 @@ def run_commands(commands: list[list[str]], password: bytearray, mode: Mode, pro
                 return code
         return 0
     finally:
-        if path:
-            os.unlink(path)
+        if path:  # the command may have deleted it itself
+            Path(path).unlink(missing_ok=True)

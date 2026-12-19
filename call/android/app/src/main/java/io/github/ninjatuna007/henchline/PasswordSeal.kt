@@ -1,6 +1,5 @@
 package io.github.ninjatuna007.henchline
 
-import android.os.Build
 import org.json.JSONArray
 import java.security.KeyFactory
 import java.security.MessageDigest
@@ -26,7 +25,7 @@ import javax.crypto.spec.SecretKeySpec
  *     val aad = PasswordSeal.aad(request.getString("id"), request.getJSONArray("commands"))
  *     val sealed = PasswordSeal.seal(hostKey, passwordBytes, aad)  // then POST {"sealed": b64url(sealed)}
  *
- * X25519 is the platform's XDH, from Android 12; paired computers need Android 13 anyway (MultiHost).
+ * X25519 is the platform's XDH (Android 12+): it is only used for paired computers, which need Android 13.
  */
 object PasswordSeal {
     private const val INFO = "henchline password v1"
@@ -38,14 +37,13 @@ object PasswordSeal {
     private val PUBLIC_PREFIX = byteArrayOf(0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x6e, 0x03, 0x21, 0x00)
     private val BASE_POINT = ByteArray(KEY_BYTES).also { it[0] = 9 }  // X25519's generator, u = 9
 
-    fun supported(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-
     /** The seal's associated data for that request and its commands, exactly as the computer listed them. */
     fun aad(requestId: String, commands: JSONArray): ByteArray =
         requestId.toByteArray(Charsets.US_ASCII) + MessageDigest.getInstance("SHA-256").digest(Canonical.jcs(commands))
 
     /** password sealed to hostKey (raw 32 bytes) for aad, with a fresh ephemeral key and nonce. */
-    fun seal(hostKey: ByteArray, password: ByteArray, aad: ByteArray, random: SecureRandom = SecureRandom()): ByteArray {
+    fun seal(hostKey: ByteArray, password: ByteArray, aad: ByteArray,
+             random: SecureRandom = SecureRandom()): ByteArray {
         val ephemeral = ByteArray(KEY_BYTES).also { random.nextBytes(it) }
         try {
             return seal(hostKey, password, aad, ephemeral, ByteArray(NONCE_BYTES).also { random.nextBytes(it) })

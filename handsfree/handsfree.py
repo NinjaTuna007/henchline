@@ -500,7 +500,7 @@ def password(args: list[str]) -> int:
         else:
             print(PASSWORD_USAGE)
             return 1
-    if not why or mode is Mode.PROMPT and not prompt:
+    if not why or (mode is Mode.PROMPT and not prompt):
         print(PASSWORD_USAGE + "  (--for needs words, --prompt the text the command asks with)")
         return 1
     # "--and --" starts the next command; any other "--and" is the command's own
@@ -527,10 +527,10 @@ def password(args: list[str]) -> int:
     try:
         host_key = password_requests.load_host_key(password_requests.host_key_path(key_file))
     except (OSError, ValueError) as exc:
-        print(f"not asked: no password key ({exc.__class__.__name__}); the call server makes it as it starts")
+        print(f"not asked: no usable password key ({exc}); the call server makes it as it starts")
         return 1
-    request_id = password_requests.register(speaker.agent, speaker.session, speaker.spoken(), os.getcwd(), why,
-                                            commands, mode, prompt, time.time())
+    request_id = password_requests.register(asker=speaker.spoken(), folder=os.getcwd(), why=why, commands=commands,
+                                            mode=mode, prompt=prompt, now=time.time())
     log(HANDSFREE_LOG, f"{speaker.agent} asked the phone for a password ({request_id[:8]})")
     try:
         # Only WHY goes in the text (it may leave by ntfy): the commands are shown on the card, over the signed API
@@ -554,8 +554,8 @@ def password(args: list[str]) -> int:
         print(f"not run: {exc}")
         return 1
     try:
-        if not secret or b"\n" in secret or b"\r" in secret:
-            print("not run: the password was empty or had a line break")
+        if b"\n" in secret or b"\r" in secret:  # it would end the line a prompt or stdin reads early
+            print("not run: the password had a line break")
             return 1
         print(f"answered: running {len(commands)} command{'s' if len(commands) > 1 else ''}", flush=True)
         try:
