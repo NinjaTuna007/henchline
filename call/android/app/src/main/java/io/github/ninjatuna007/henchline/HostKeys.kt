@@ -90,6 +90,14 @@ object HostDescriptor {
         false
     }
 
+    /** The computer's X25519 key for sealing passwords (PasswordSeal), raw 32 bytes, from a descriptor verify() has
+     *  passed; null when it names none. */
+    fun passwordKey(descriptor: JSONObject): ByteArray? = try {
+        Canonical.unb64url(descriptor.getString("password_key")).takeIf { it.size == 32 }
+    } catch (e: Exception) {
+        null
+    }
+
     /** True when descriptor's signature (over its RFC 8785 form without "signature") is by pinnedKey, which must
      *  also be the key it names (keyField: host_signing_key, or directory_signing_key). */
     fun verify(descriptor: JSONObject, pinnedKey: String, keyField: String = "host_signing_key"): Boolean = try {

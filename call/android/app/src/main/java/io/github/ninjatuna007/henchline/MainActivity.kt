@@ -602,6 +602,8 @@ class MainActivity : Activity() {
     private val textsPoll = object : Runnable {
         override fun run() {
             Thread { Messages.catchUp(this@MainActivity) }.start()
+            // A paired computer's `handsfree password` waiting for an answer: its card
+            if (Build.VERSION.SDK_INT >= MultiHost.MIN_SDK) PasswordRequestCard.lookFor(this@MainActivity)
             if (lifecycleSeen) main.postDelayed(this, 15_000)
         }
     }

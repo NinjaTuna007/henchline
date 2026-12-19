@@ -91,6 +91,7 @@ class HostChatActivity : Activity() {
         CallService.Bus.hostListener = callWatcher
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) screen?.showCall()
         RemoteChatMotion.prepareClose(this, screen != null)  // a back swipe shows the close as it goes
+        if (Build.VERSION.SDK_INT >= MultiHost.MIN_SDK) PasswordRequestCard.lookFor(this)  // a text asking for one
     }
 
     /** This chat is open on screen: what it holds is read, for the home list's unread (HostLists). */
