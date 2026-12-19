@@ -15,7 +15,7 @@ from unittest import mock
 
 from tests import sandbox  # first: a throwaway HOME
 
-from call import password_requests as pr
+from call import password_requests as pr, password_seal as ps
 from call.pair import HostSigner
 from tests.call import hostkit
 from voice.state import Speaker
@@ -30,7 +30,7 @@ READS_ITS_INPUT = [PYTHON, "-c", "import sys; p = sys.stdin.readline().strip(); 
 
 def card_aad(request: dict) -> bytes:
     """The seal's associated data as the phone makes it, from the card's own fields."""
-    return pr.aad_of(request["id"], request["commands"], request["folder"], pr.Mode(request["mode"]), request["prompt"])
+    return ps.aad_of(request["id"], request["commands"], request["folder"], pr.Mode(request["mode"]), request["prompt"])
 
 
 class AskingFromThePhone(unittest.TestCase):
@@ -77,7 +77,7 @@ class AskingFromThePhone(unittest.TestCase):
 
     def sealing(self, password: bytes):
         def answer(request):
-            sealed = pr.seal(self.password_key, password, card_aad(request))
+            sealed = ps.seal(self.password_key, password, card_aad(request))
             self.assertTrue(pr.answer_sealed(request["id"], sealed, time.time()))
         return answer
 
@@ -106,7 +106,7 @@ class AskingFromThePhone(unittest.TestCase):
 
     def test_an_empty_password_is_refused_before_anything_runs(self):
         def empty(request):  # what the app and the server refuse: written here past the server's check
-            sealed = pr.seal(self.password_key, b"", card_aad(request))
+            sealed = ps.seal(self.password_key, b"", card_aad(request))
             path = pr.requests_folder() / f"{request['id']}.json"
             path.write_text(json.dumps({**json.loads(path.read_text()), "sealed": sealed.hex()}))
         code, out, _ = self.ask(["--for", "test", "--", *READS_ITS_INPUT], empty)
@@ -116,7 +116,7 @@ class AskingFromThePhone(unittest.TestCase):
 
     def test_a_seal_for_other_commands_is_not_run(self):
         def other(request):
-            sealed = pr.seal(self.password_key, b"kite-secret", card_aad({**request, "commands": [["/usr/bin/id"]]}))
+            sealed = ps.seal(self.password_key, b"kite-secret", card_aad({**request, "commands": [["/usr/bin/id"]]}))
             pr.answer_sealed(request["id"], sealed, time.time())
         code, out, _ = self.ask(["--for", "test", "--", *READS_ITS_INPUT], other)
         self.assertEqual(code, 1)

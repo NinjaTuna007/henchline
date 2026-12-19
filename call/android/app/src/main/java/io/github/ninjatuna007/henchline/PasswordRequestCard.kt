@@ -83,15 +83,15 @@ class PasswordRequestCard(
         for (i in 0 until commands.length()) {
             val words = commands.optJSONArray(i) ?: JSONArray()
             val argv = (0 until words.length()).map { words.optString(it) }
-            body.addView(codeBlock(activity, shown(argv)),
+            body.addView(codeBlock(activity, ShownCommand.shown(argv)),
                 LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(10) })
             val changeable = request.optJSONArray("writable")?.optJSONArray(i) ?: JSONArray()
             for (j in 0 until changeable.length()) {
-                body.addView(line("Runs ${shown(listOf(changeable.optString(j)))}, which the agent can change.",
-                    R.color.hang, 13f, 4))
+                val path = ShownCommand.shown(listOf(changeable.optString(j)))
+                body.addView(line("Runs $path, which the agent can change.", R.color.hang, 13f, 4))
             }
-            if (runsAnything(argv)) body.addView(line("Runs anything: this command can run any program.",
+            if (ShownCommand.runsAnything(argv)) body.addView(line("Runs anything: this command can run any program.",
                 R.color.hang, 13f, 4))
         }
         body.addView(line("Answer by ${until()}. Each answer is used once.", R.color.muted, 13f, 10))
@@ -260,86 +260,6 @@ class PasswordRequestCard(
                 }
             }
             return null
-        }
-
-        private val SHELLS = setOf("sh", "bash", "dash", "zsh", "ksh", "mksh", "fish", "csh", "tcsh", "busybox", "su",
-            "script", "expect", "xargs", "find", "sg", "watch", "parallel")
-        private val INTERPRETER = Regex("(python|pypy|perl|ruby|node|nodejs|deno|bun|php|lua|luajit|tclsh|wish|" +
-            "awk|gawk|mawk|nawk|julia|Rscript|pwsh|guile|racket|ghci|irb|jshell|osascript)[0-9.]*")
-        // Programs that run another program named after their own options: the card looks past them
-        private val WRAPPERS = setOf("sudo", "doas", "env", "nice", "nohup", "setsid", "stdbuf", "timeout", "ionice",
-            "time", "pkexec", "unbuffer")
-        // Their options that take the next word as their value
-        private val VALUED = mapOf(
-            "sudo" to setOf("-u", "-g", "-C", "-D", "-h", "-p", "-R", "-T", "-U", "-r", "-t", "--user", "--group",
-                "--close-from", "--chdir", "--host", "--prompt", "--chroot", "--command-timeout", "--other-user",
-                "--role", "--type"),
-            "doas" to setOf("-u", "-C"), "env" to setOf("-u", "-C", "--unset", "--chdir"),
-            "nice" to setOf("-n", "--adjustment"), "ionice" to setOf("-c", "-n", "-p", "--class", "--classdata"),
-            "stdbuf" to setOf("-i", "-o", "-e"), "timeout" to setOf("-s", "-k", "--signal", "--kill-after"),
-            "pkexec" to setOf("--user"))
-        // Their options that run a shell themselves (sudo -s, env -S "...")
-        private val SHELL_OPTIONS = mapOf("sudo" to setOf("-s", "-i", "-e", "--shell", "--login", "--edit"),
-            "doas" to setOf("-s"), "env" to setOf("-S", "--split-string"))
-
-        /** Whether this command can run anything at all: a shell or an interpreter, itself or behind sudo, env and
-         *  the like. A warning on the card; the command shown in full is what the user checks. */
-        fun runsAnything(argv: List<String>): Boolean {
-            var at = 0
-            while (at < argv.size) {
-                val name = argv[at].substringAfterLast('/')
-                if (name in SHELLS || INTERPRETER.matches(name)) return true
-                if (name !in WRAPPERS) return false
-                at++
-                // Past the wrapper's options (and env's or sudo's NAME=VALUE, timeout's duration) to what it runs
-                var positional = if (name == "timeout") 1 else 0
-                while (at < argv.size) {
-                    val word = argv[at]
-                    if (word == "--") { at++; break }
-                    val assignment = (name == "env" || name == "sudo") && '=' in word && !word.startsWith("=") &&
-                        !word.startsWith("-")
-                    if (word.startsWith("-") && word.length > 1) {
-                        val shell = SHELL_OPTIONS[name].orEmpty()
-                        val valued = VALUED[name].orEmpty()
-                        var takesNext = false
-                        if (word.startsWith("--")) {
-                            val option = word.substringBefore('=')
-                            if (option in shell) return true
-                            takesNext = option in valued && '=' !in word
-                        } else {
-                            // A cluster as getopt reads it: "-Su root" is -S, then -u with the next word; in
-                            // "-uroot" the rest of the word is -u's value
-                            for (j in 1 until word.length) {
-                                val flag = "-${word[j]}"
-                                if (flag in shell) return true
-                                if (flag in valued) { takesNext = j == word.length - 1; break }
-                            }
-                        }
-                        at += if (takesNext) 2 else 1
-                    } else if (assignment) {
-                        at++
-                    } else if (positional > 0) {
-                        positional--; at++
-                    } else break
-                }
-            }
-            return false
-        }
-
-        private val PLAIN = Regex("[A-Za-z0-9_@%+=:,./{}-]+")
-        private val INVISIBLE = setOf(Character.CONTROL, Character.FORMAT, Character.LINE_SEPARATOR,
-            Character.PARAGRAPH_SEPARATOR).map { it.toInt() }.toSet()
-
-        /** argv as one line a person reads as the words it is: plain words bare, anything else in single quotes, and
-         *  every control, format (bidi, zero-width) or line-separating character written as \u{XXXX}, so none can
-         *  reorder, hide or break what is shown. */
-        fun shown(argv: List<String>): String = argv.joinToString(" ") { word ->
-            val visible = buildString {
-                word.codePoints().forEach { c ->
-                    if (Character.getType(c) in INVISIBLE) append("\\u{%04X}".format(c)) else appendCodePoint(c)
-                }
-            }
-            if (PLAIN.matches(visible)) visible else "'" + visible.replace("'", "'\\''") + "'"
         }
     }
 }
