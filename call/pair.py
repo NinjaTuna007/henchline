@@ -43,12 +43,22 @@ def tls_key_sha256(certificate: Path) -> str:
     return hashlib.sha256(key).hexdigest()
 
 
+def password_key_of(key_file: Path) -> bytes:
+    """The public half of the X25519 key beside key_file, made the first time."""
+    from call import password_requests
+    return password_requests.public_bytes(
+        password_requests.load_or_create_host_key(password_requests.host_key_path(key_file)))
+
+
 class HostSigner:
-    def __init__(self, key):
+    def __init__(self, key, password_key: bytes = b""):
         self.key = key
+        self.password_key = password_key  # host.x25519's public half, which phones seal passwords to; b"": none
 
     @classmethod
     def load_or_create(cls, path: Path) -> "HostSigner":
+        """The Ed25519 key at path, and the X25519 password key beside it (call/password_requests.py), each made
+        (0600) the first time."""
         from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
         path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         if path.exists():
@@ -57,7 +67,7 @@ class HostSigner:
             raw = path.read_bytes()
             if len(raw) != 32:
                 raise ValueError(f"{path} is not a raw Ed25519 private key")
-            return cls(Ed25519PrivateKey.from_private_bytes(raw))
+            return cls(Ed25519PrivateKey.from_private_bytes(raw), password_key_of(path))
         key = Ed25519PrivateKey.generate()
         from cryptography.hazmat.primitives import serialization
         raw = key.private_bytes(serialization.Encoding.Raw, serialization.PrivateFormat.Raw,
@@ -65,7 +75,7 @@ class HostSigner:
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "wb") as output:
             output.write(raw)
-        return cls(key)
+        return cls(key, password_key_of(path))
 
     def public_bytes(self) -> bytes:
         from cryptography.hazmat.primitives import serialization
@@ -108,6 +118,8 @@ class HostSigner:
             "min_app_version": config.min_app_version,
             "capabilities": config.capabilities if capabilities is None else capabilities,
         }
+        if self.password_key:
+            descriptor["password_key"] = b64url(self.password_key)
         if (certificate := served_certificate(config)) is not None:
             descriptor["tls_key_sha256"] = tls_key_sha256(certificate)
         descriptor["signature"] = b64url(self.sign(canonical_json(descriptor)))
