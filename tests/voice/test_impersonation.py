@@ -215,21 +215,29 @@ class RecordStaysPut(unittest.TestCase):
         Speaker(BOSS, "claude", "henchline", Tab("tmux", "%1")).save(self.path)
         self.addCleanup(lambda: self.path.unlink(missing_ok=True))
 
-    def _call(self, verdict: str):
+    def _call(self, verdict: str, where: str = "henchline") -> Speaker:
         desk = mock.Mock()
         desk.terminals.tab_of_caller.return_value = Tab("tmux", "%7")
         with mock.patch.object(handsfree, "identity", return_value=("claude", BOSS)), \
                 mock.patch("voice.desktop.current", return_value=desk), \
+                mock.patch("voice.agents.agent_where", return_value=where), \
                 mock.patch("voice.agents.vouched", return_value=verdict), \
                 mock.patch.object(Speaker, "pin", return_value=False):
             handsfree.caller()
-        return Speaker.load(self.path).tab
+        return Speaker.load(self.path)
 
     def test_an_unbacked_claim_leaves_the_tab(self):
-        self.assertEqual(self._call("this command runs under another claude session"), Tab("tmux", "%1"))
+        self.assertEqual(self._call("this command runs under another claude session").tab, Tab("tmux", "%1"))
 
     def test_the_chat_itself_moves_its_tab(self):
-        self.assertEqual(self._call(""), Tab("tmux", "%7"))
+        self.assertEqual(self._call("").tab, Tab("tmux", "%7"))
+
+    def test_the_chat_itself_renames_a_misread_folder(self):
+        self.assertEqual(self._call("", where="kite").where, "kite")
+
+    def test_an_unbacked_claim_leaves_the_folder(self):
+        self.assertEqual(self._call("this command runs under another claude session", where="kite").where,
+                         "henchline")
 
 
 if __name__ == "__main__":
