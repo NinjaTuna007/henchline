@@ -9,7 +9,8 @@ to_agent and agent listing, so nothing here knows about terminals or audio.
 A capability is advertised only when the host's config enables it and this module implements it: today that
 is "chat" (list chats, read this API's message events, send a message) and "legacy_routes" (the server's own
 routes take the same signed requests: guard_legacy). The rest of the contract's routes answer 404 until their
-capability is built.
+capability is built. The password requests (`handsfree password`, call/password_requests.py) are always served:
+the descriptor's password_key tells a phone they are there.
 """
 
 from __future__ import annotations
@@ -26,7 +27,7 @@ from urllib.parse import unquote
 
 from aiohttp import web
 
-from call import auth
+from call import auth, password_requests
 from call.auth import ApiError, SignedRequest
 from call.canonical import b64url, pairing_bytes, rfc3339, unb64url
 from call.host_config import HostConfig
@@ -94,6 +95,8 @@ def setup(app: web.Application, config: HostConfig, store: HostStore, host: Loca
     r.add_get("/api/v1/capabilities", signed(capabilities_route))
     r.add_post("/api/v1/requests/{request_id}/ack", signed(acknowledge))
     r.add_delete("/api/v1/devices/{device_id}", signed(revoke_device))
+    r.add_get("/api/v1/password-requests", signed(waiting_password_requests))
+    r.add_post("/api/v1/password-requests/{request_id}", idempotent(answer_password_request))
     if capabilities.get("chat"):
         r.add_get("/api/v1/chats", signed(chats))
         r.add_get("/api/v1/chats/{session_id}/events", signed(chat_events))
@@ -471,6 +474,41 @@ async def send_message(request: web.Request, api: Api, signed_request: SignedReq
 
 
 
+
+
+# ---- one-time passwords (call/password_requests.py) --------------------------------------------------------------
+
+async def waiting_password_requests(request: web.Request, api: Api, signed_request: SignedRequest) -> web.Response:
+    """The `handsfree password` requests waiting for an answer, oldest first: {host_id, requests: [{id, asker,
+    folder, for, commands, mode, prompt, expires_at}]}. The phone seals the password for one of them to the
+    descriptor's password_key, bound to its id and its commands exactly as listed here."""
+    listed = password_requests.pending(time.time())
+    return ok(signed_request, {"host_id": api.config.host_id,
+                               "requests": [{**r, "expires_at": rfc3339(r["expires_at"])} for r in listed]})
+
+
+async def answer_password_request(request: web.Request, api: Api, signed_request: SignedRequest) -> web.Response:
+    """{"sealed": base64url} (the password, sealed by the phone) or {"refused": true}, kept for the waiting
+    `handsfree password`, which alone can open the seal. 404 when that request isn't waiting (unknown, answered or
+    expired): each request takes one answer."""
+    rid = signed_request.request_id
+    target = request.match_info["request_id"]
+    body = auth.json_body(signed_request)
+    now = time.time()
+    if set(body) == {"refused"} and body["refused"] is True:
+        taken = password_requests.refuse(target, now)
+    elif set(body) == {"sealed"} and isinstance(body["sealed"], str):
+        try:
+            taken = password_requests.answer_sealed(target, unb64url(body["sealed"]), now)
+        except ValueError as exc:
+            raise ApiError(422, "validation_failed", f"sealed: {exc}", request_id=rid) from None
+    else:
+        raise ApiError(422, "validation_failed", 'expected {"sealed": base64url} or {"refused": true}',
+                       request_id=rid)
+    if not taken:
+        raise ApiError(404, "not_found", "no password request with that id is waiting for an answer",
+                       request_id=rid)
+    return ok(signed_request, {"host_id": api.config.host_id, "id": target})
 
 
 # ---- the reply ledger: agents' texts kept as chat events -----------------------------------------------------
