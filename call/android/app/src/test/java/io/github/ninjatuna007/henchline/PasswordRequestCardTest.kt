@@ -43,4 +43,23 @@ class PasswordRequestCardTest {
     @Test fun aFailedLookIsNoKey() {
         assertNull(PasswordRequestCard.withKey(host("host-c", false)) { throw java.io.IOException("offline") })
     }
+
+    @Test fun allAskpassSaysSoOnceInTheHeader() {
+        val (header, under) = PasswordRequestCard.whereItGoes("stdin", "", listOf(true, true))
+        assertEquals("The password goes to sudo when it asks (sudo -A), never to the command's input.", header)
+        assertEquals(listOf(null, null), under)
+    }
+
+    @Test fun noAskpassKeepsTheInputHeader() {
+        val (header, under) = PasswordRequestCard.whereItGoes("stdin", "", listOf(false))
+        assertEquals("The password goes to the command's input.", header)
+        assertEquals(listOf<String?>(null), under)
+    }
+
+    @Test fun mixedSaysItUnderEachCommand() {
+        val (header, under) = PasswordRequestCard.whereItGoes("stdin", "", listOf(true, false))
+        assertEquals("Each command below says where the password goes.", header)
+        assertEquals(listOf("Here sudo takes the password when it asks (sudo -A); this command's input gets nothing.",
+            "This command gets it on its input."), under)
+    }
 }
