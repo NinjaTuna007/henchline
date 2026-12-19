@@ -34,6 +34,7 @@ object ShownCommand {
         while (at < argv.size) {
             val name = argv[at].substringAfterLast('/')
             if (name in SHELLS || INTERPRETER.matches(name)) return true
+            if (name == "ssh") return sshRunsACommand(argv.drop(at + 1))
             if (name !in WRAPPERS) return false
             at++
             // Past the wrapper's options (and env's or sudo's NAME=VALUE, timeout's duration) to what it runs
@@ -69,6 +70,21 @@ object ShownCommand {
             }
         }
         return false
+    }
+
+    private val SSH_VALUED = "BbcDEeFIiJLlmOoPpQRSWw".toSet()  // ssh's short options that take a value
+
+    /** Whether ssh's words (after "ssh") name a remote command: a shell on the other end runs it, so it runs
+     *  anything. Past ssh's options and their values, the first word is the host; any word after it is the command. */
+    private fun sshRunsACommand(words: List<String>): Boolean {
+        var at = 0
+        while (at < words.size && words[at].startsWith("-") && words[at] != "--") {
+            val word = words[at]
+            val valued = word.drop(1).indexOfFirst { it in SSH_VALUED }
+            at += if (valued >= 0 && valued == word.length - 2) 2 else 1  // "-p22" carries its value
+        }
+        if (at < words.size && words[at] == "--") at++
+        return words.size > at + 1
     }
 
     private val PLAIN = Regex("[A-Za-z0-9_@%+=:,./{}-]+")
