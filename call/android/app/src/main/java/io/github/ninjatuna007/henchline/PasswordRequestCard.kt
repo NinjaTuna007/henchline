@@ -76,22 +76,17 @@ class PasswordRequestCard(
         val folder = ShownCommand.visible(request.optString("folder"))
         val prompt = ShownCommand.visible(request.optString("prompt"))
         body.addView(line("On ${host.label}, in $folder", R.color.muted, 13f, 4))
-        body.addView(line(when (request.optString("mode")) {
-            "file" -> "The password is written to a private file, whose path replaces {password_file}."
-            "prompt" -> "The password is typed once the command shows “$prompt”."
-            else -> "The password goes to the command's input."
-        } + if (commands.length() > 1) " The commands run in order and stop at the first that fails." else "",
-            R.color.muted, 13f, 4))
+        val askpass = (0 until commands.length()).map { request.optJSONArray("askpass")?.optBoolean(it) == true }
+        val (header, under) = whereItGoes(request.optString("mode"), prompt, askpass)
+        body.addView(line(header + if (commands.length() > 1) " The commands run in order and stop at the first " +
+            "that fails." else "", R.color.muted, 13f, 4))
         for (i in 0 until commands.length()) {
             val words = commands.optJSONArray(i) ?: JSONArray()
             val argv = (0 until words.length()).map { words.optString(it) }
             body.addView(codeBlock(activity, ShownCommand.shown(argv)),
                 LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(10) })
-            // A sudo on the computer itself takes it through its askpass, as the computer says per command
-            if (request.optJSONArray("askpass")?.optBoolean(i) == true) body.addView(line(
-                "Here sudo takes the password when it asks (sudo -A); this command's input gets nothing.",
-                R.color.muted, 13f, 4))
+            under[i]?.let { body.addView(line(it, R.color.muted, 13f, 4)) }
             val changeable = request.optJSONArray("writable")?.optJSONArray(i) ?: JSONArray()
             for (j in 0 until changeable.length()) {
                 val path = ShownCommand.shown(listOf(changeable.optString(j)))
@@ -230,6 +225,26 @@ class PasswordRequestCard(
         /** How `handsfree password` starts its text to the phone (handsfree.py): such a text means a computer
          *  has a request now, so one whose kept description names no key is looked at again. */
         const val ASKING_TEXT = "Needs a password:"
+
+        /** Where the password goes, said once in the header, and under each command when that differs between them:
+         *  (header, per command line or null). askpass: per command, whether a sudo on the computer itself takes it
+         *  through its askpass (sudo -A), as the computer says. */
+        internal fun whereItGoes(mode: String, prompt: String, askpass: List<Boolean>): Pair<String, List<String?>> {
+            val bySudo = "Here sudo takes the password when it asks (sudo -A)"
+            return when {
+                mode == "file" -> "The password is written to a private file, whose path replaces {password_file}." to
+                    askpass.map { if (it) "$bySudo." else null }
+                mode == "prompt" -> "The password is typed once the command shows “$prompt”." to
+                    askpass.map { if (it) "$bySudo." else null }
+                askpass.isNotEmpty() && askpass.all { it } ->
+                    "The password goes to sudo when it asks (sudo -A), never to the command's input." to
+                        askpass.map { null }
+                askpass.none { it } -> "The password goes to the command's input." to askpass.map { null }
+                else -> "Each command below says where the password goes." to
+                    askpass.map { if (it) "$bySudo; this command's input gets nothing." else
+                        "This command gets it on its input." }
+            }
+        }
 
         /** A text from a computer arrived: if it asks for a password, the next look may refresh descriptions. */
         fun textArrived(text: String) {
