@@ -5,10 +5,12 @@ with its environment and folder) writes a request into requests_folder() ($XDG_R
 password never reaches the disk), one private JSON file per request:
 
     {"id": "3f…", "asker": "Claude, in henchline", "folder": "/home/…", "for": "install foo",
-     "commands": [["/usr/bin/sudo", "-S", "-k", "apt", "install", "foo"]], "writable": [[]], "mode": "stdin",
+     "commands": [["/usr/bin/sudo", "-A", "-k", "apt", "install", "foo"]], "writable": [[]], "askpass": [true],
+     "mode": "stdin",
      "prompt": "", "pid": 4242, "created_at": 1766130000.0, "expires_at": 1766130300.0}
 
-writable: per command, the paths it names that this user (and so the agent) could change. pid: the waiting
+writable: per command, the paths it names that this user (and so the agent) could change. askpass: per
+command, whether a sudo on this computer takes the password through its askpass (sudo -A). pid: the waiting
 process; once it is gone the request is no longer waiting, so a card is never answered into nothing.
 
 The call server lists the waiting ones to a paired phone (`pending`) and stores the phone's answer in the same file
@@ -59,15 +61,15 @@ def _path_of(request_id: str) -> Path:
     return requests_folder() / f"{request_id}.json"
 
 
-def register(*, asker: str, folder: str, why: str, commands: list[list[str]], writable: list[list[str]], mode: Mode,
-             prompt: str, now: float) -> str:
+def register(*, asker: str, folder: str, why: str, commands: list[list[str]], writable: list[list[str]],
+             askpass: list[bool], mode: Mode, prompt: str, now: float) -> str:
     """A new pending request, waited for by this process: its id. asker: the agent as the crew names it ("Claude,
-    in henchline"). folder: where the commands run. commands: as `resolve_commands` returned them; writable: as
-    password_commands.writable_paths found them."""
+    in henchline"). folder: where the commands run. commands: as `resolve_commands` returned them; writable and
+    askpass: as password_commands.writable_paths and uses_askpass found them, per command."""
     request_id = secrets.token_hex(16)
     write_json(_path_of(request_id), {"id": request_id, "asker": asker, "folder": folder, "for": why,
-                                      "commands": commands, "writable": writable, "mode": mode.value,
-                                      "prompt": prompt, "pid": os.getpid(), "created_at": now,
+                                      "commands": commands, "writable": writable, "askpass": askpass,
+                                      "mode": mode.value, "prompt": prompt, "pid": os.getpid(), "created_at": now,
                                       "expires_at": now + LIFETIME_S}, private=True)
     return request_id
 
@@ -115,8 +117,8 @@ def pending(now: float) -> list[dict]:
             found.append(record)
     found.sort(key=lambda r: r["created_at"])
     return [{"id": r["id"], "asker": r["asker"], "folder": r["folder"], "for": r["for"], "commands": r["commands"],
-             "writable": r["writable"], "mode": r["mode"], "prompt": r["prompt"], "expires_at": r["expires_at"]}
-            for r in found]
+             "writable": r["writable"], "askpass": r["askpass"], "mode": r["mode"], "prompt": r["prompt"],
+             "expires_at": r["expires_at"]} for r in found]
 
 
 def _answer(request_id: str, fields: dict, now: float) -> bool:

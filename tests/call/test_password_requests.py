@@ -28,7 +28,8 @@ FOLDER = "/home/kite"
 
 def ask(commands=COMMANDS, now: float | None = None, mode: Mode = Mode.STDIN) -> str:
     return pr.register(asker="Claude, in kite", folder=FOLDER, why="install foo", commands=commands,
-                       writable=[[] for _ in commands], mode=mode, prompt="", now=time.time() if now is None else now)
+                       writable=[[] for _ in commands], askpass=[False for _ in commands], mode=mode, prompt="",
+                       now=time.time() if now is None else now)
 
 
 def aad(request_id: str, commands=COMMANDS, folder: str = FOLDER, mode: Mode = Mode.STDIN, prompt: str = "") -> bytes:
@@ -52,8 +53,8 @@ class Requests(unittest.TestCase):
         self.assertEqual(stat.S_IMODE((pr.requests_folder() / f"{rid}.json").stat().st_mode), 0o600)
         listed = pr.pending(now + 10)
         self.assertEqual(listed, [{"id": rid, "asker": "Claude, in kite", "folder": FOLDER, "for": "install foo",
-                                   "commands": COMMANDS, "writable": [[]], "mode": "stdin", "prompt": "",
-                                   "expires_at": now + pr.LIFETIME_S}])
+                                   "commands": COMMANDS, "writable": [[]], "askpass": [False], "mode": "stdin",
+                                   "prompt": "", "expires_at": now + pr.LIFETIME_S}])
         self.assertEqual(stat.S_IMODE(pr.requests_folder().stat().st_mode), 0o700)
         self.assertTrue(str(pr.requests_folder()).startswith(os.environ["XDG_RUNTIME_DIR"]))
         self.assertEqual(pr.pending(now + pr.LIFETIME_S), [])

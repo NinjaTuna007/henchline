@@ -96,6 +96,7 @@ class AskingFromThePhone(unittest.TestCase):
                  lambda request: seen.append(request) or pr.refuse(request["id"], time.time()))
         env = "/usr/bin/env"
         self.assertEqual(seen[0]["commands"], [[env, "true", "--and"], [env, "false"]])
+        self.assertEqual(seen[0]["askpass"], [False, False])
         self.assertEqual((seen[0]["asker"], seen[0]["for"], seen[0]["mode"]), ("Claude, in kite", "two hosts", "stdin"))
 
     def test_refused_prints_refused_and_fails(self):

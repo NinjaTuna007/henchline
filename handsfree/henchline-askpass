@@ -1,8 +1,8 @@
 #!/usr/bin/python3 -I
-"""sudo's askpass helper for `handsfree password` (call/password_commands.py): sudo -A runs this, with no
-arguments, when it needs the password. It reads the password once from the one-shot socket named in
-HENCHLINE_ASKPASS_SOCKET and prints it, with its newline, for sudo. Only the waiting `handsfree password` serves
-that socket, and only to its own command's processes."""
+"""sudo's askpass helper for `handsfree password` (call/password_commands.py): sudo -A runs this when it needs
+the password, with its prompt as the only argument, which is ignored. It reads the password once from the one-shot
+socket named in HENCHLINE_ASKPASS_SOCKET and prints it, with its newline, for sudo. Only the waiting
+`handsfree password` serves that socket, and only to its own command's processes."""
 
 import os
 import socket
