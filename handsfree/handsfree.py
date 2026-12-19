@@ -44,8 +44,10 @@
                                        never sees: the phone shows WHY, who asks and every command exactly as it
                                        runs (no shell; the program by its full path, refused if you could change
                                        it), and the user sends the password or refuses. It goes to COMMAND's
-                                       stdin with a newline (sudo -S -k: without -k sudo may not read it, and is
-                                       refused); with --file, into a private file whose
+                                       stdin with a newline; to sudo on this computer only through its askpass
+                                       (sudo -A -k, else refused: a face or fingerprint may let sudo in without
+                                       reading stdin), with stdin /dev/null; to a remote sudo on stdin (ssh HOST
+                                       sudo -S -k); with --file, into a private file whose
                                        path replaces {password_file} in the command; with --prompt, typed once
                                        when TEXT shows on the command's own terminal (kinit; killed if TEXT
                                        doesn't show in 30 s). The output is printed with the password removed.
