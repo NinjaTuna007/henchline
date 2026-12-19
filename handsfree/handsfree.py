@@ -39,6 +39,18 @@
                                        app fetches it for two days. Don't send it again. Exit 0 sent or
                                        queued (or read, or answered), 1 not
     handsfree text-status ID            sent, delivered (on the phone) or read (opened, or replied to)
+    handsfree password --for WHY [--file | --prompt TEXT] -- COMMAND... [--and -- COMMAND...]
+                                       run COMMAND with a password the user types on the phone, which the agent
+                                       never sees: the phone shows WHY, who asks and every command exactly as it
+                                       runs (no shell; the program by its full path, refused if you could change
+                                       it), and the user sends the password or refuses. It goes to COMMAND's
+                                       stdin with a newline (sudo -S); with --file, into a private file whose
+                                       path replaces {password_file} in the command; with --prompt, typed once
+                                       when TEXT shows on the command's own terminal (kinit; killed if TEXT
+                                       doesn't show in 30 s). The output is printed with the password removed.
+                                       --and: more commands with the same password, run in order, stopping at the
+                                       first that fails. Waits up to 5 minutes. Exit: the first failing command's
+                                       code, else 0; 1 when refused, not answered or not asked
     handsfree remind [--keep-awake] [--to "AGENT [in WORKSPACE]" | --to NAME] TIME WORDS
                                        type WORDS into an agent at TIME (08:30, tomorrow 08:30,
                                        2026-11-18 08:30, in 20m), tagged [henchline · scheduled · from
@@ -461,6 +473,99 @@ def text(words: str, until_read: float = 0, until: str = "read", as_session: str
         print("not queued: the call server is down, and it is what the app fetches missed texts from")
     print("couldn't reach the phone")
     return 1
+
+
+PASSWORD_USAGE = "usage: handsfree password --for WHY [--file | --prompt TEXT] -- COMMAND... [--and -- COMMAND...]"
+
+
+def password(args: list[str]) -> int:
+    """`handsfree password`: the commands run with a password the user sends from the phone (call/password_requests.py).
+    The agent running this never sees the password, only the commands' output with it removed."""
+    from call import password_requests
+    from call.host_config import HostConfig
+    from call.password_requests import Mode, Outcome, Refused
+    if "--" not in args:
+        print(PASSWORD_USAGE)
+        return 1
+    options, rest = args[:args.index("--")], args[args.index("--") + 1:]
+    why, mode, prompt = "", Mode.STDIN, ""
+    while options:
+        flag = options.pop(0)
+        if flag == "--for" and options:
+            why = options.pop(0).strip()
+        elif flag == "--file" and mode is Mode.STDIN:
+            mode = Mode.FILE
+        elif flag == "--prompt" and options and mode is Mode.STDIN:
+            mode, prompt = Mode.PROMPT, options.pop(0)
+        else:
+            print(PASSWORD_USAGE)
+            return 1
+    if not why or mode is Mode.PROMPT and not prompt:
+        print(PASSWORD_USAGE + "  (--for needs words, --prompt the text the command asks with)")
+        return 1
+    # "--and --" starts the next command; any other "--and" is the command's own
+    commands: list[list[str]] = [[]]
+    while rest:
+        if rest[:2] == ["--and", "--"]:
+            commands.append([])
+            rest = rest[2:]
+        else:
+            commands[-1].append(rest.pop(0))
+    speaker = vouched_caller(register=True)
+    if speaker is None:
+        print("not asked: couldn't tell which agent is asking")
+        return 1
+    try:
+        commands = password_requests.prepare(commands, mode, os.environ.get("PATH"))
+        key_file = HostConfig.load(HOST_CONFIG).key_file
+    except Refused as exc:
+        print(f"not asked: {exc}")
+        return 1
+    except (OSError, ValueError):
+        print("not asked: this computer has no usable host.json (voice-call init), so no paired phone can answer")
+        return 1
+    try:
+        host_key = password_requests.load_host_key(password_requests.host_key_path(key_file))
+    except (OSError, ValueError) as exc:
+        print(f"not asked: no password key ({exc.__class__.__name__}); the call server makes it as it starts")
+        return 1
+    request_id = password_requests.register(speaker.agent, speaker.session, speaker.spoken(), os.getcwd(), why,
+                                            commands, mode, prompt, time.time())
+    log(HANDSFREE_LOG, f"{speaker.agent} asked the phone for a password ({request_id[:8]})")
+    try:
+        # Only WHY goes in the text (it may leave by ntfy): the commands are shown on the card, over the signed API
+        if text(f"Needs a password: {why}. Answer it in Henchline within {password_requests.LIFETIME_S // 60} "
+                "minutes.", as_session=speaker.session):
+            print("the phone wasn't told; the card still shows when Henchline is opened")
+        print(f"waiting up to {password_requests.LIFETIME_S // 60} minutes for the phone", flush=True)
+        outcome, sealed = password_requests.wait_for_answer(request_id)
+    finally:
+        password_requests.forget(request_id)
+    log(HANDSFREE_LOG, f"{speaker.agent}'s password request {request_id[:8]}: {outcome.value}")
+    if outcome is Outcome.REFUSED:
+        print("refused")
+        return 1
+    if outcome is not Outcome.SEALED:
+        print("nobody answered in time" if outcome is Outcome.EXPIRED else "the request was taken away unanswered")
+        return 1
+    try:
+        secret = password_requests.open_sealed(host_key, sealed, password_requests.aad_of(request_id, commands))
+    except ValueError as exc:
+        print(f"not run: {exc}")
+        return 1
+    try:
+        if not secret or b"\n" in secret or b"\r" in secret:
+            print("not run: the password was empty or had a line break")
+            return 1
+        print(f"answered: running {len(commands)} command{'s' if len(commands) > 1 else ''}", flush=True)
+        try:
+            return password_requests.run_commands(commands, secret, mode, prompt, sys.stdout.buffer,
+                                                  sys.stderr.buffer)
+        except Refused as exc:
+            print(f"not run: {exc}")
+            return 1
+    finally:
+        password_requests.wipe(secret)
 
 
 def text_replied(tid: str) -> bool:
@@ -942,6 +1047,8 @@ def main() -> int:
             sent_by = args[at + 1]
             args = args[:at] + args[at + 2:]
         return text(" ".join(args), minutes, until, as_session, sent_by)
+    if command == "password":
+        return password(args)
     if command == "text-backup" and args:  # internal: the backup, detached so `handsfree text` returns now
         _backup_text(args[0])
         return 0
