@@ -44,7 +44,8 @@
                                        never sees: the phone shows WHY, who asks and every command exactly as it
                                        runs (no shell; the program by its full path, refused if you could change
                                        it), and the user sends the password or refuses. It goes to COMMAND's
-                                       stdin with a newline (sudo -S); with --file, into a private file whose
+                                       stdin with a newline (sudo -S -k: without -k sudo may not read it, and is
+                                       refused); with --file, into a private file whose
                                        path replaces {password_file} in the command; with --prompt, typed once
                                        when TEXT shows on the command's own terminal (kinit; killed if TEXT
                                        doesn't show in 30 s). The output is printed with the password removed.
@@ -480,7 +481,20 @@ PASSWORD_USAGE = "usage: handsfree password --for WHY [--file | --prompt TEXT] -
 
 def password(args: list[str]) -> int:
     """`handsfree password`: the commands run with a password the user sends from the phone (call/password_requests.py).
-    The agent running this never sees the password, only the commands' output with it removed."""
+    The agent running this never sees the password, only the commands' output with it removed. SIGTERM and SIGHUP
+    (an agent's tool timeout, a closed terminal) end it through its cleanup, so no card is left for a request
+    nobody waits for."""
+    def interrupted(signum: int, frame: object) -> None:
+        raise SystemExit(128 + signum)
+    before = {sig: signal.signal(sig, interrupted) for sig in (signal.SIGTERM, signal.SIGHUP)}
+    try:
+        return _ask_and_run(args)
+    finally:
+        for sig, handler in before.items():
+            signal.signal(sig, handler)
+
+
+def _ask_and_run(args: list[str]) -> int:
     from call import password_requests
     from call.host_config import HostConfig
     from call.password_requests import Mode, Outcome, Refused
@@ -529,8 +543,14 @@ def password(args: list[str]) -> int:
     except (OSError, ValueError) as exc:
         print(f"not asked: no usable password key ({exc}); the call server makes it as it starts")
         return 1
-    request_id = password_requests.register(asker=speaker.spoken(), folder=os.getcwd(), why=why, commands=commands,
-                                            mode=mode, prompt=prompt, now=time.time())
+    folder = os.getcwd()
+    try:
+        request_id = password_requests.register(
+            asker=speaker.spoken(), folder=folder, why=why, commands=commands,
+            writable=password_requests.writable_paths(commands, folder), mode=mode, prompt=prompt, now=time.time())
+    except RuntimeError as exc:
+        print(f"not asked: {exc}")
+        return 1
     log(HANDSFREE_LOG, f"{speaker.agent} asked the phone for a password ({request_id[:8]})")
     try:
         # Only WHY goes in the text (it may leave by ntfy): the commands are shown on the card, over the signed API
@@ -549,7 +569,8 @@ def password(args: list[str]) -> int:
         print("nobody answered in time" if outcome is Outcome.EXPIRED else "the request was taken away unanswered")
         return 1
     try:
-        secret = password_requests.open_sealed(host_key, sealed, password_requests.aad_of(request_id, commands))
+        aad = password_requests.aad_of(request_id, commands, folder, mode, prompt)
+        secret = password_requests.open_sealed(host_key, sealed, aad)
     except ValueError as exc:
         print(f"not run: {exc}")
         return 1
@@ -558,12 +579,7 @@ def password(args: list[str]) -> int:
             print("not run: the password had a line break")
             return 1
         print(f"answered: running {len(commands)} command{'s' if len(commands) > 1 else ''}", flush=True)
-        try:
-            return password_requests.run_commands(commands, secret, mode, prompt, sys.stdout.buffer,
-                                                  sys.stderr.buffer)
-        except Refused as exc:
-            print(f"not run: {exc}")
-            return 1
+        return password_requests.run_commands(commands, secret, mode, prompt, sys.stdout.buffer, sys.stderr.buffer)
     finally:
         password_requests.wipe(secret)
 

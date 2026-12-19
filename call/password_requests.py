@@ -1,11 +1,15 @@
 """One-time passwords from the phone: an agent's command gets a password the agent never sees.
 
 An agent that needs a password runs `handsfree password --for WHY -- COMMAND...`. That process (the agent's child,
-with its environment and folder) writes a request into PASSWORD_REQUESTS, one private JSON file per request:
+with its environment and folder) writes a request into requests_folder() ($XDG_RUNTIME_DIR, a tmpfs: a sealed
+password never reaches the disk), one private JSON file per request:
 
-    {"id": "3f…", "agent": "claude", "session": "claude-…", "asker": "Claude, in henchline", "folder": "/home/…",
-     "for": "install foo", "commands": [["/usr/bin/sudo", "-S", "apt", "install", "foo"]], "mode": "stdin",
-     "prompt": "", "created_at": 1766130000.0, "expires_at": 1766130300.0}
+    {"id": "3f…", "asker": "Claude, in henchline", "folder": "/home/…", "for": "install foo",
+     "commands": [["/usr/bin/sudo", "-S", "-k", "apt", "install", "foo"]], "writable": [[]], "mode": "stdin",
+     "prompt": "", "pid": 4242, "created_at": 1766130000.0, "expires_at": 1766130300.0}
+
+writable: per command, the paths it names that this user (and so the agent) could change. pid: the waiting
+process; once it is gone the request is no longer waiting, so a card is never answered into nothing.
 
 The call server lists the pending ones to a paired phone (`pending`) and stores the phone's answer in the same file
 (`answer_sealed` or `refuse`). The answer is the password sealed to this computer's X25519 key (`seal`, which the
@@ -16,8 +20,8 @@ password replaced by REMOVED.
 
 The seal is eph_pub(32) || nonce(12) || AES-256-GCM ciphertext and tag. Its key is HKDF-SHA256 over the X25519
 shared secret, salt eph_pub || host_pub, info SEAL_INFO. Its associated data (`aad_of`) is the request id and the
-SHA-256 of the commands' canonical JSON, so a seal opens only for the request and the exact commands it was made
-for.
+SHA-256 of the canonical JSON of the commands, folder, mode and prompt, so a seal opens only for the request and
+exactly what its card showed.
 """
 
 from __future__ import annotations
@@ -43,7 +47,7 @@ from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 from call.canonical import canonical_json
-from voice.state import PASSWORD_REQUESTS, read_json, write_json
+from voice.state import read_json, write_json
 
 LIFETIME_S = 300  # the card and the password both: an unanswered request is gone after five minutes
 ANSWER_GRACE_S = 2  # the waiting process looks once more after expiry: an answer stored in the last second counts
@@ -112,9 +116,11 @@ def public_bytes(key: X25519PrivateKey) -> bytes:
 
 # ---- the seal ----------------------------------------------------------------------------------------------------
 
-def aad_of(request_id: str, commands: list[list[str]]) -> bytes:
-    """The seal's associated data: the request id's ASCII, then the raw SHA-256 of the commands' RFC 8785 JSON."""
-    return request_id.encode("ascii") + hashlib.sha256(canonical_json(commands)).digest()
+def aad_of(request_id: str, commands: list[list[str]], folder: str, mode: Mode, prompt: str) -> bytes:
+    """The seal's associated data: the request id's ASCII, then the raw SHA-256 of the RFC 8785 JSON of
+    {"commands", "folder", "mode", "prompt"}, as the card showed them."""
+    shown = {"commands": commands, "folder": folder, "mode": mode.value, "prompt": prompt}
+    return request_id.encode("ascii") + hashlib.sha256(canonical_json(shown)).digest()
 
 
 def _seal_key(shared: bytes, ephemeral_public: bytes, host_public: bytes) -> bytes:
@@ -167,21 +173,33 @@ def wipe(buffer: bytearray) -> None:
 
 # ---- the requests, as files the waiting process and the call server share ----------------------------------------
 
+def requests_folder() -> Path:
+    """Where the requests are kept: $XDG_RUNTIME_DIR/henchline/password-requests, private to this user. RuntimeError
+    when XDG_RUNTIME_DIR isn't set (a session without systemd's user runtime folder): nothing is asked then."""
+    runtime = os.environ.get("XDG_RUNTIME_DIR", "")
+    if not runtime or not os.path.isdir(runtime):
+        raise RuntimeError("XDG_RUNTIME_DIR isn't set, so password requests have no private place in memory")
+    folder = Path(runtime) / "henchline/password-requests"
+    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    return folder
+
+
 def _path_of(request_id: str) -> Path:
     if not REQUEST_ID.fullmatch(request_id):
         raise ValueError("not a password request id")
-    return PASSWORD_REQUESTS / f"{request_id}.json"
+    return requests_folder() / f"{request_id}.json"
 
 
-def register(*, asker: str, folder: str, why: str, commands: list[list[str]], mode: Mode, prompt: str,
-             now: float) -> str:
-    """A new pending request: its id. asker: the agent as the crew names it ("Claude, in henchline"). folder: where
-    the commands run. commands: as `prepare` returned them."""
+def register(*, asker: str, folder: str, why: str, commands: list[list[str]], writable: list[list[str]], mode: Mode,
+             prompt: str, now: float) -> str:
+    """A new pending request, waited for by this process: its id. asker: the agent as the crew names it ("Claude,
+    in henchline"). folder: where the commands run. commands: as `prepare` returned them; writable: as
+    `writable_paths` found them."""
     request_id = secrets.token_hex(16)
-    write_json(_path_of(request_id), {"id": request_id, "asker": asker,
-                                      "folder": folder, "for": why, "commands": commands, "mode": mode.value,
-                                      "prompt": prompt, "created_at": now, "expires_at": now + LIFETIME_S},
-               private=True)
+    write_json(_path_of(request_id), {"id": request_id, "asker": asker, "folder": folder, "for": why,
+                                      "commands": commands, "writable": writable, "mode": mode.value,
+                                      "prompt": prompt, "pid": os.getpid(), "created_at": now,
+                                      "expires_at": now + LIFETIME_S}, private=True)
     return request_id
 
 
@@ -189,9 +207,21 @@ def forget(request_id: str) -> None:
     _path_of(request_id).unlink(missing_ok=True)
 
 
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:  # someone else's process has that number now: not ours, so ours is gone
+        return False
+    return True
+
+
 def _waiting(record: dict, now: float) -> bool:
-    """Whether a request's record still waits for an answer: not answered, not expired."""
-    return "sealed" not in record and "refused" not in record and now < record["expires_at"]
+    """Whether a request's record still waits for an answer: not answered, not expired, and its process still
+    there to take the answer (an agent's tool timeout may have killed it)."""
+    return ("sealed" not in record and "refused" not in record and now < record["expires_at"]
+            and _alive(record["pid"]))
 
 
 def _open_request(request_id: str, now: float) -> dict | None:
@@ -205,17 +235,19 @@ def _open_request(request_id: str, now: float) -> dict | None:
 
 def pending(now: float) -> list[dict]:
     """The requests waiting for an answer, oldest first, as the phone lists them. An expired one whose process is
-    gone (killed before it could clean up), or a file that isn't a request, is deleted here."""
+    gone (killed before it could clean up, even by SIGKILL), or a file that isn't a request, is deleted here."""
     found = []
-    for path in PASSWORD_REQUESTS.glob("*.json"):
+    for path in requests_folder().glob("*.json"):
         record = read_json(path)
-        if "expires_at" not in record or now >= record["expires_at"] + ANSWER_GRACE_S:
+        if ("expires_at" not in record or now >= record["expires_at"] + ANSWER_GRACE_S
+                or not _alive(record["pid"])):
             path.unlink(missing_ok=True)
         elif _waiting(record, now):
             found.append(record)
     found.sort(key=lambda r: r["created_at"])
     return [{"id": r["id"], "asker": r["asker"], "folder": r["folder"], "for": r["for"], "commands": r["commands"],
-             "mode": r["mode"], "prompt": r["prompt"], "expires_at": r["expires_at"]} for r in found]
+             "writable": r["writable"], "mode": r["mode"], "prompt": r["prompt"], "expires_at": r["expires_at"]}
+            for r in found]
 
 
 def _answer(request_id: str, fields: dict, now: float) -> bool:
@@ -269,29 +301,92 @@ def wait_for_answer(request_id: str, clock: Callable[[], float] = time.time,
 
 def prepare(commands: list[list[str]], mode: Mode, search_path: str | None) -> list[list[str]]:
     """The commands as they will be shown on the card and run: each program by its absolute path (resolve_program).
-    Refused when a command is empty, or in FILE mode when a command has no PLACEHOLDER to put the file's path in."""
+    Refused, before anyone is asked, when a command is empty, when a `sudo -S` could skip reading the password
+    (no -k), or in FILE mode when there is no XDG_RUNTIME_DIR for the file or a command has no PLACEHOLDER."""
     if not commands or not all(commands):
         raise Refused("each command needs at least its program")
-    if mode is Mode.FILE and not os.path.isdir(os.environ.get("XDG_RUNTIME_DIR") or "/nonexistent"):
-        raise Refused("XDG_RUNTIME_DIR isn't set, so there is no private place for the password file")
-    if mode is Mode.FILE and not all(any(PLACEHOLDER in part for part in argv) for argv in commands):
-        raise Refused(f"--file puts the password file's path where {PLACEHOLDER} is, and a command has none")
-    return [[resolve_program(argv[0], search_path), *argv[1:]] for argv in commands]
+    if mode is Mode.FILE:
+        runtime = os.environ.get("XDG_RUNTIME_DIR", "")
+        if not runtime or not os.path.isdir(runtime):
+            raise Refused("XDG_RUNTIME_DIR isn't set, so there is no private place for the password file")
+        if not all(any(PLACEHOLDER in part for part in argv) for argv in commands):
+            raise Refused(f"--file puts the password file's path where {PLACEHOLDER} is, and a command has none")
+    resolved = [[resolve_program(argv[0], search_path), *argv[1:]] for argv in commands]
+    for argv in resolved:
+        if _sudo_may_skip_stdin(argv):
+            raise Refused("sudo -S without -k may use its cached credentials and not read the password, which would "
+                          "then go to the command it runs: add -k (sudo -S -k ...)")
+    return resolved
+
+
+SUDO_VALUED = {"-u", "-g", "-p", "-C", "-D", "-h", "-R", "-T", "-U", "-r", "-t"}  # sudo options that take a value
+
+
+def _sudo_may_skip_stdin(argv: list[str]) -> bool:
+    """argv is sudo reading the password from stdin (-S) without -k: with credentials cached from an earlier sudo
+    (the first of several --and commands, for one) it reads nothing, and the password reaches the command."""
+    if Path(argv[0]).name != "sudo":
+        return False
+    stdin = reset = False
+    at = 1
+    while at < len(argv) and argv[at].startswith("-") and argv[at] != "--":
+        word = argv[at]
+        if word.startswith("--"):
+            stdin |= word == "--stdin"
+            reset |= word == "--reset-timestamp"
+        else:
+            for j, letter in enumerate(word[1:], 1):
+                stdin |= letter == "S"
+                reset |= letter == "k"
+                if f"-{letter}" in SUDO_VALUED:
+                    at += j == len(word) - 1  # its value is the next word, unless it was attached
+                    break
+        at += 1
+    return stdin and not reset
 
 
 def resolve_program(name: str, search_path: str | None) -> str:
-    """The absolute path of the program a command names, links followed: what is shown on the card and run.
-    Refused when it isn't found, or when this user could change it (it or its folder is writable): another
+    """The absolute path of the program a command names, as found (its links not followed, so a multi-call binary
+    still sees the name it was run by): what is shown on the card and run. Refused when it isn't found, or when
+    this user could change it or what its links lead to (the file, or any folder above it, writable): another
     program of the user's could then swap it for one that keeps the password."""
     found = name if "/" in name else shutil.which(name, path=search_path)
     if not found or not os.path.isfile(found) or not os.access(found, os.X_OK):
         raise Refused(f"{name}: no such program")
-    real = Path(found).resolve()
-    for place in (real, real.parent):
-        if os.access(place, os.W_OK):
-            raise Refused(f"{real}: not run with a password, since you can change {place} (use a program that "
+    shown = os.path.abspath(found)
+    hop = Path(shown)
+    for _ in range(40):  # each link on the way, as the kernel follows them (40: its own limit)
+        if (place := _writable_place(hop)) is not None:
+            raise Refused(f"{shown}: not run with a password, since you can change {place} (use a program that "
                           "only root can change)")
-    return str(real)
+        if not hop.is_symlink():
+            return shown
+        hop = Path(os.path.normpath(hop.parent / hop.readlink()))
+    raise Refused(f"{shown}: too many links")
+
+
+def _writable_place(path: Path) -> Path | None:
+    """path itself or the nearest folder above it that this user can write, else None."""
+    # A link's own mode is always rwx: what counts is its target (followed here) and its folder (a parent below)
+    return next((place for place in (path, *path.parents) if os.access(place, os.W_OK)), None)
+
+
+def writable_paths(commands: list[list[str]], folder: str) -> list[list[str]]:
+    """Per command, the arguments after the program that name an existing file or folder this user could change
+    (it or a folder above it is writable), relative ones from folder: a script or playbook the agent could edit
+    runs with the password too, so the card says so. "--opt=PATH" counts by its PATH."""
+    found = []
+    for argv in commands:
+        mine = []
+        for word in argv[1:]:
+            candidate = word.split("=", 1)[1] if word.startswith("-") and "=" in word else word
+            if not candidate or candidate.startswith("-") or PLACEHOLDER in candidate:
+                continue
+            path = Path(folder, candidate)
+            if os.path.lexists(path) and _writable_place(Path(os.path.abspath(path))) is not None:
+                mine.append(candidate)
+        found.append(mine)
+    return found
 
 
 class Scrubber:
@@ -443,8 +538,10 @@ def run_commands(commands: list[list[str]], password: bytearray, mode: Mode, pro
         if mode is Mode.FILE:
             # prepare checked XDG_RUNTIME_DIR before the user was asked
             fd, path = tempfile.mkstemp(prefix="henchline-password-", dir=os.environ["XDG_RUNTIME_DIR"])  # 0600
-            with os.fdopen(fd, "wb") as file:
-                file.write(password)
+            try:
+                os.write(fd, password)  # the bytearray itself: a buffered writer would keep a copy
+            finally:
+                os.close(fd)
         for argv in commands:
             if mode is Mode.STDIN:
                 code = _run_with_stdin(argv, password, out, err)

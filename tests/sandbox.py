@@ -13,6 +13,8 @@ from pathlib import Path
 HOME = tempfile.mkdtemp(prefix="henchline-tests-")
 os.environ["HOME"] = HOME
 os.environ["TMUX_TMPDIR"] = HOME  # short: a tmux socket path over 107 bytes is refused
+os.environ["XDG_RUNTIME_DIR"] = os.path.join(HOME, "run")  # never the user's own (password requests live there)
+os.makedirs(os.environ["XDG_RUNTIME_DIR"], mode=0o700)
 for name in ("TMUX", "TMUX_PANE"):  # inside tmux, TMUX names the user's own server, whatever TMUX_TMPDIR says
     os.environ.pop(name, None)
 atexit.register(lambda: subprocess.run(["tmux", "kill-server"], capture_output=True, check=False))
