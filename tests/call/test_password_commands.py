@@ -56,19 +56,24 @@ class Preparing(unittest.TestCase):
             with self.assertRaisesRegex(NotAsked, str(program.parent)):
                 pc.resolve_commands([["/usr/bin/env"]], Mode.STDIN, None)
 
-    def test_sudo_reading_stdin_needs_k(self):
+    def test_sudo_reading_stdin_needs_k_wherever_it_is(self):
         sudo = shutil.which("sudo")
         if sudo is None:
             self.skipTest("no sudo here")
-        for argv in (["sudo", "-S", "true"], ["sudo", "-u", "kite", "-S", "true"], ["sudo", "--stdin", "id"]):
-            with self.assertRaisesRegex(NotAsked, "add -k"):
-                pc.resolve_commands([argv], Mode.STDIN, os.path.dirname(sudo))
+        search = os.path.dirname(sudo)
+        for argv in (["sudo", "-S", "true"], ["sudo", "-u", "kite", "-S", "true"], ["sudo", "--stdin", "id"],
+                     ["sudo", "--user", "root", "-S", "id"], ["sudo", "-nS", "id"],
+                     ["env", "LANG=C", "sudo", "-S", "id"], ["ssh", "kite", "sudo", "-S", "id"]):
+            if argv[0] != "sudo" and not shutil.which(argv[0]):
+                continue
+            with self.assertRaisesRegex(NotAsked, "add -k", msg=argv):
+                pc.resolve_commands([argv], Mode.STDIN, search + ":/usr/bin:/bin")
         for argv in (["sudo", "-S", "-k", "true"], ["sudo", "-kS", "true"], ["sudo", "-Sk", "-u", "kite", "true"],
                      ["sudo", "-S", "--reset-timestamp", "true"], ["sudo", "-u", "kite", "true"],
-                     ["sudo", "-k", "true", "-S"]):
-            self.assertEqual(len(pc.resolve_commands([argv], Mode.STDIN, os.path.dirname(sudo))), 1, argv)
-        with self.assertRaisesRegex(NotAsked, "add -k"):  # -S's after -u's value: still sudo's own option
-            pc.resolve_commands([["sudo", "-u", "kite", "-S", "id"]], Mode.STDIN, os.path.dirname(sudo))
+                     ["env", "sudo", "-S", "-k", "id"], ["ssh", "kite", "sudo", "-Sk", "id"], ["env", "-S", "id"]):
+            if argv[0] != "sudo" and not shutil.which(argv[0]):
+                continue
+            self.assertEqual(len(pc.resolve_commands([argv], Mode.STDIN, search + ":/usr/bin:/bin")), 1, argv)
 
     def test_arguments_the_agent_could_change_are_named_per_command(self):
         folder = tempfile.mkdtemp(dir=sandbox.HOME)
@@ -76,9 +81,23 @@ class Preparing(unittest.TestCase):
         Path(folder, "install.sh").write_text("")
         commands = [["/usr/bin/env", "-S", "./install.sh", "missing.txt", "/usr/bin/id"],
                     ["/usr/bin/env", "site.yml", f"--inventory={folder}/site.yml", "{password_file}"],
-                    ["/usr/bin/env", "-c", "print(1)"]]
+                    ["/usr/bin/env", "-c", "print(1)"],
+                    ["/usr/bin/env", "./setup.sh", "later/run.sh", "/usr/bin/not-there-yet"]]
         self.assertEqual(pc.writable_paths(commands, folder),
-                         [["./install.sh"], ["site.yml", f"{folder}/site.yml"], []])
+                         [["./install.sh"], ["site.yml", f"{folder}/site.yml"], [], ["./setup.sh", "later/run.sh"]])
+
+    def test_a_program_behind_a_link_to_a_folder_the_user_could_change_is_refused(self):
+        mine = Path(tempfile.mkdtemp(dir=sandbox.HOME))  # the user's: its program could be swapped
+        (mine / "bin").mkdir()
+        (mine / "bin/tool").write_text("#!/bin/sh\n")
+        (mine / "bin/tool").chmod(0o755)
+        links = Path(tempfile.mkdtemp(dir=sandbox.HOME))  # stands in for root's folder holding a link to it
+        (links / "bin").symlink_to(mine / "bin", target_is_directory=True)
+        real = pc._writable_place
+        with mock.patch.object(pc, "_writable_place",
+                               lambda path: real(path) if str(path).startswith(str(mine)) else None):
+            with self.assertRaisesRegex(NotAsked, "you can change"):
+                pc.resolve_commands([[str(links / "bin/tool")]], Mode.STDIN, None)
 
     def test_a_missing_program_or_empty_command_is_refused(self):
         with self.assertRaisesRegex(NotAsked, "no such program"):

@@ -75,15 +75,18 @@ object ShownCommand {
     private val INVISIBLE = setOf(Character.CONTROL, Character.FORMAT, Character.LINE_SEPARATOR,
         Character.PARAGRAPH_SEPARATOR).map { it.toInt() }.toSet()
 
-    /** argv as one line a person reads as the words it is: plain words bare, anything else in single quotes, and
-     *  every control, format (bidi, zero-width) or line-separating character written as \u{XXXX}, so none can
-     *  reorder, hide or break what is shown. */
-    fun shown(argv: List<String>): String = argv.joinToString(" ") { word ->
-        val visible = buildString {
-            word.codePoints().forEach { c ->
-                if (Character.getType(c) in INVISIBLE) append("\\u{%04X}".format(c)) else appendCodePoint(c)
-            }
+    /** word with every control, format (bidi, zero-width) or line-separating character written as \u{XXXX}, so
+     *  none can reorder, hide or break what the card shows: "a\u200Bb" becomes a\u{200B}b. */
+    fun visible(word: String): String = buildString {
+        word.codePoints().forEach { c ->
+            if (Character.getType(c) in INVISIBLE) append("\\u{%04X}".format(c)) else appendCodePoint(c)
         }
-        if (PLAIN.matches(visible)) visible else "'" + visible.replace("'", "'\\''") + "'"
+    }
+
+    /** argv as one line a person reads as the words it is: each word visible(), plain ones bare, anything else in
+     *  single quotes. */
+    fun shown(argv: List<String>): String = argv.joinToString(" ") { word ->
+        val seen = visible(word)
+        if (PLAIN.matches(seen)) seen else "'" + seen.replace("'", "'\\''") + "'"
     }
 }

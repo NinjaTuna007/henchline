@@ -73,10 +73,12 @@ class PasswordRequestCard(
         val asker = request.optString("asker").ifEmpty { "An agent" }
         body.addView(line("$asker needs a password", R.color.text, 18f, 0))
         body.addView(line("For: ${request.optString("for")}", R.color.text, 15f))
-        body.addView(line("On ${host.label}, in ${request.optString("folder")}", R.color.muted, 13f, 4))
+        val folder = ShownCommand.visible(request.optString("folder"))
+        val prompt = ShownCommand.visible(request.optString("prompt"))
+        body.addView(line("On ${host.label}, in $folder", R.color.muted, 13f, 4))
         body.addView(line(when (request.optString("mode")) {
             "file" -> "The password is written to a private file, whose path replaces {password_file}."
-            "prompt" -> "The password is typed once the command shows “${request.optString("prompt")}”."
+            "prompt" -> "The password is typed once the command shows “$prompt”."
             else -> "The password goes to the command's input."
         } + if (commands.length() > 1) " The commands run in order and stop at the first that fails." else "",
             R.color.muted, 13f, 4))
