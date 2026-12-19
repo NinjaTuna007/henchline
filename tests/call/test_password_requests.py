@@ -1,10 +1,13 @@
 """call/password_requests.py and its routes: the seal, the request files, the routes the phone answers on, and
 running the commands with the password while keeping it out of their output."""
 
+import hashlib
 import io
 import json
 import os
+import shutil
 import stat
+import subprocess
 import sys
 import tempfile
 import time
@@ -24,30 +27,36 @@ from tests.call import hostkit
 from tests.call.test_api_v1 import Base
 
 VECTOR = json.loads((sandbox.REPO / "tests/fixtures/password-seal.json").read_text())
-COMMANDS = [["/usr/bin/sudo", "-S", "true"]]
+COMMANDS = [["/usr/bin/sudo", "-S", "-k", "true"]]
+FOLDER = "/home/kite"
 PYTHON = str(Path(sys.executable).resolve())
 
 
 def ask(commands=COMMANDS, now: float | None = None, mode: Mode = Mode.STDIN) -> str:
-    return pr.register(asker="Claude, in kite", folder="/home/kite", why="install foo", commands=commands, mode=mode,
-                       prompt="", now=time.time() if now is None else now)
+    return pr.register(asker="Claude, in kite", folder=FOLDER, why="install foo", commands=commands,
+                       writable=[[] for _ in commands], mode=mode, prompt="", now=time.time() if now is None else now)
+
+
+def aad(request_id: str, commands=COMMANDS, folder: str = FOLDER, mode: Mode = Mode.STDIN, prompt: str = "") -> bytes:
+    return pr.aad_of(request_id, commands, folder, mode, prompt)
 
 
 def clear_requests() -> None:
-    for path in pr.PASSWORD_REQUESTS.glob("*.json"):
+    for path in pr.requests_folder().glob("*.json"):
         path.unlink()
 
 
 class Seal(unittest.TestCase):
     def setUp(self):
         self.host = X25519PrivateKey.generate()
-        self.aad = pr.aad_of("ab" * 16, COMMANDS)
+        self.aad = aad("ab" * 16)
 
     def test_the_vector_the_phone_checks_against_is_what_seal_makes(self):
         def raw(name):
             return canonical.unb64url(VECTOR[name])
         host = X25519PrivateKey.from_private_bytes(raw("host_private"))
-        aad = pr.aad_of(VECTOR["request_id"], VECTOR["commands"])
+        aad = pr.aad_of(VECTOR["request_id"], VECTOR["commands"], VECTOR["folder"], Mode(VECTOR["mode"]),
+                        VECTOR["prompt"])
         self.assertEqual(aad, raw("aad"))
         sealed = pr.seal(raw("host_public"), VECTOR["password"].encode(), aad,
                          X25519PrivateKey.from_private_bytes(raw("ephemeral_private")), raw("nonce"))
@@ -60,12 +69,13 @@ class Seal(unittest.TestCase):
         self.assertEqual(pr.open_sealed(self.host, sealed, self.aad), bytearray(b"hunter2"))
         self.assertNotEqual(pr.seal(pr.public_bytes(self.host), b"hunter2", self.aad), sealed)  # fresh each time
 
-    def test_a_seal_for_another_request_or_other_commands_does_not_open(self):
+    def test_a_seal_for_another_request_or_anything_else_on_the_card_does_not_open(self):
         sealed = pr.seal(pr.public_bytes(self.host), b"hunter2", self.aad)
-        for aad in (pr.aad_of("cd" * 16, COMMANDS), pr.aad_of("ab" * 16, [["/usr/bin/sudo", "-S", "false"]]),
-                    pr.aad_of("ab" * 16, COMMANDS + [["/usr/bin/id"]])):
+        for other in (aad("cd" * 16), aad("ab" * 16, [["/usr/bin/sudo", "-S", "-k", "false"]]),
+                      aad("ab" * 16, COMMANDS + [["/usr/bin/id"]]), aad("ab" * 16, folder="/tmp"),
+                      aad("ab" * 16, mode=Mode.PROMPT, prompt="Password:"), aad("ab" * 16, prompt="P")):
             with self.assertRaises(ValueError):
-                pr.open_sealed(self.host, sealed, aad)
+                pr.open_sealed(self.host, sealed, other)
 
     def test_a_seal_for_another_key_or_tampered_does_not_open(self):
         sealed = pr.seal(pr.public_bytes(X25519PrivateKey.generate()), b"hunter2", self.aad)
@@ -97,19 +107,35 @@ class Requests(unittest.TestCase):
     def test_a_request_is_listed_until_it_expires_and_its_file_is_private(self):
         now = time.time()
         rid = ask(now=now)
-        self.assertEqual(stat.S_IMODE((pr.PASSWORD_REQUESTS / f"{rid}.json").stat().st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE((pr.requests_folder() / f"{rid}.json").stat().st_mode), 0o600)
         listed = pr.pending(now + 10)
-        self.assertEqual(listed, [{"id": rid, "asker": "Claude, in kite", "folder": "/home/kite", "for": "install foo",
-                                   "commands": COMMANDS, "mode": "stdin", "prompt": "",
+        self.assertEqual(listed, [{"id": rid, "asker": "Claude, in kite", "folder": FOLDER, "for": "install foo",
+                                   "commands": COMMANDS, "writable": [[]], "mode": "stdin", "prompt": "",
                                    "expires_at": now + pr.LIFETIME_S}])
+        self.assertEqual(stat.S_IMODE(pr.requests_folder().stat().st_mode), 0o700)
+        self.assertTrue(str(pr.requests_folder()).startswith(os.environ["XDG_RUNTIME_DIR"]))
         self.assertEqual(pr.pending(now + pr.LIFETIME_S), [])
         self.assertFalse(pr.answer_sealed(rid, self.sealed, now + pr.LIFETIME_S))
         self.assertFalse(pr.refuse(rid, now + pr.LIFETIME_S))
 
+    def test_a_request_whose_process_died_is_not_waiting_and_is_deleted(self):
+        rid = ask()
+        dead = subprocess.Popen(["/usr/bin/env", "true"])
+        dead.wait()
+        path = pr.requests_folder() / f"{rid}.json"
+        path.write_text(json.dumps({**json.loads(path.read_text()), "pid": dead.pid}))
+        self.assertFalse(pr.refuse(rid, time.time()))
+        self.assertEqual(pr.pending(time.time()), [])
+        self.assertFalse(path.exists())
+
+    def test_without_a_runtime_folder_nothing_is_kept(self):
+        with mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": ""}), self.assertRaisesRegex(RuntimeError, "XDG"):
+            ask()
+
     def test_an_expired_request_whose_process_is_gone_is_deleted(self):
         rid = ask(now=time.time() - pr.LIFETIME_S - pr.ANSWER_GRACE_S - 1)
         self.assertEqual(pr.pending(time.time()), [])
-        self.assertFalse((pr.PASSWORD_REQUESTS / f"{rid}.json").exists())
+        self.assertFalse((pr.requests_folder() / f"{rid}.json").exists())
 
     def test_each_request_takes_one_answer(self):
         rid = ask()
@@ -137,7 +163,7 @@ class Requests(unittest.TestCase):
         pr.answer_sealed(rid, self.sealed, time.time())
         self.assertEqual(pr.wait_for_answer(rid, sleep=lambda s: None), (Outcome.SEALED, self.sealed))
         pr.forget(rid)
-        self.assertFalse((pr.PASSWORD_REQUESTS / f"{rid}.json").exists())
+        self.assertFalse((pr.requests_folder() / f"{rid}.json").exists())
         self.assertEqual(pr.wait_for_answer(rid, sleep=lambda s: None), (Outcome.GONE, b""))
 
     def test_waiting_ends_refused_or_expired(self):
@@ -152,9 +178,9 @@ class Requests(unittest.TestCase):
 
 
 class Preparing(unittest.TestCase):
-    def test_the_program_is_named_by_its_real_path(self):
-        self.assertEqual(pr.prepare([["env", "true"]], Mode.STDIN, "/usr/bin:/bin"),
-                         [[str(Path("/usr/bin/env").resolve()), "true"]])
+    def test_the_program_is_named_by_its_full_path_as_found(self):
+        # Not its link's target: a multi-call binary (busybox, rust coreutils) picks its job by the name it runs as
+        self.assertEqual(pr.prepare([["env", "true"]], Mode.STDIN, "/usr/bin:/bin"), [["/usr/bin/env", "true"]])
 
     def test_a_program_this_user_could_change_is_refused(self):
         folder = Path(tempfile.mkdtemp(dir=sandbox.HOME))
@@ -166,8 +192,48 @@ class Preparing(unittest.TestCase):
         with self.assertRaisesRegex(Refused, "you can change"):
             pr.prepare([[str(program)]], Mode.STDIN, None)
         link = folder / "linked"
-        link.symlink_to("/usr/bin/env")  # a link in a folder of the user's to a root-owned program: the program runs
-        self.assertEqual(pr.prepare([[str(link)]], Mode.STDIN, None), [[str(Path("/usr/bin/env").resolve())]])
+        link.symlink_to("/usr/bin/env")  # a link the user could point elsewhere, even to a root-owned program
+        with self.assertRaisesRegex(Refused, "you can change"):
+            pr.prepare([[str(link)]], Mode.STDIN, None)
+        deep = folder / "a/b"
+        deep.mkdir(parents=True)
+        (deep / "c").symlink_to(program)
+        with self.assertRaisesRegex(Refused, "you can change"):  # a folder several levels up is the user's
+            pr.prepare([[str(deep / "c")]], Mode.STDIN, None)
+
+    def test_a_root_owned_link_to_a_program_the_user_could_change_is_refused(self):
+        program = Path(tempfile.mkdtemp(dir=sandbox.HOME)) / "tool"
+        program.write_text("#!/bin/sh\n")
+        program.chmod(0o755)
+        root_link = Path("/usr/bin/env")  # stands in for a root-owned link: only its target is the user's
+        with mock.patch.object(Path, "is_symlink", lambda self: self == root_link), \
+                mock.patch.object(Path, "readlink", lambda self: program):
+            with self.assertRaisesRegex(Refused, str(program.parent)):
+                pr.prepare([["/usr/bin/env"]], Mode.STDIN, None)
+
+    def test_sudo_reading_stdin_needs_k(self):
+        sudo = shutil.which("sudo")
+        if sudo is None:
+            self.skipTest("no sudo here")
+        for argv in (["sudo", "-S", "true"], ["sudo", "-u", "kite", "-S", "true"], ["sudo", "--stdin", "id"]):
+            with self.assertRaisesRegex(Refused, "add -k"):
+                pr.prepare([argv], Mode.STDIN, os.path.dirname(sudo))
+        for argv in (["sudo", "-S", "-k", "true"], ["sudo", "-kS", "true"], ["sudo", "-Sk", "-u", "kite", "true"],
+                     ["sudo", "-S", "--reset-timestamp", "true"], ["sudo", "-u", "kite", "true"],
+                     ["sudo", "-k", "true", "-S"]):
+            self.assertEqual(len(pr.prepare([argv], Mode.STDIN, os.path.dirname(sudo))), 1, argv)
+        with self.assertRaisesRegex(Refused, "add -k"):  # -S's after -u's value: still sudo's own option
+            pr.prepare([["sudo", "-u", "kite", "-S", "id"]], Mode.STDIN, os.path.dirname(sudo))
+
+    def test_arguments_the_agent_could_change_are_named_per_command(self):
+        folder = tempfile.mkdtemp(dir=sandbox.HOME)
+        Path(folder, "site.yml").write_text("")
+        Path(folder, "install.sh").write_text("")
+        commands = [["/usr/bin/env", "-S", "./install.sh", "missing.txt", "/usr/bin/id"],
+                    ["/usr/bin/env", "site.yml", f"--inventory={folder}/site.yml", "{password_file}"],
+                    ["/usr/bin/env", "-c", "print(1)"]]
+        self.assertEqual(pr.writable_paths(commands, folder),
+                         [["./install.sh"], ["site.yml", f"{folder}/site.yml"], []])
 
     def test_a_missing_program_or_empty_command_is_refused(self):
         with self.assertRaisesRegex(Refused, "no such program"):
@@ -180,6 +246,8 @@ class Preparing(unittest.TestCase):
             with self.assertRaisesRegex(Refused, "password_file"):
                 pr.prepare([["/usr/bin/env", "{password_file}"], ["/usr/bin/env"]], Mode.FILE, None)
             self.assertEqual(len(pr.prepare([["/usr/bin/env", "--x={password_file}"]], Mode.FILE, None)), 1)
+        with mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": "/no/such/folder"}), self.assertRaises(Refused):
+            pr.prepare([["/usr/bin/env", "{password_file}"]], Mode.FILE, None)
 
 
 class Scrubbing(unittest.TestCase):
@@ -300,8 +368,12 @@ class Descriptor(unittest.TestCase):
         signer = HostSigner.load_or_create(config.key_file)
         key = pr.load_host_key(pr.host_key_path(config.key_file))
         self.assertEqual(stat.S_IMODE(pr.host_key_path(config.key_file).stat().st_mode), 0o600)
-        before = HostSigner(signer.key, b"").published(config, store)  # a server from before password_key
-        self.assertNotIn("password_key", before)
+        # A server from before password_key published its descriptor without it
+        older = {k: v for k, v in signer.descriptor(config).items()
+                 if k not in ("password_key", "descriptor_seq", "updated_at", "signature")}
+        seq, _ = store.publish(hashlib.sha256(canonical.canonical_json(older)).hexdigest(), config.descriptor_seq,
+                               canonical.rfc3339())
+        before = {"descriptor_seq": seq}
         after = signer.published(config, store)
         self.assertEqual(canonical.unb64url(after["password_key"]), pr.public_bytes(key))
         self.assertEqual(after["descriptor_seq"], before["descriptor_seq"] + 1)
@@ -326,7 +398,7 @@ class Routes(Base):
         self.assertEqual(body["requests"][0]["commands"], COMMANDS)
         self.assertRegex(body["requests"][0]["expires_at"], r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ")
         password_key = canonical.unb64url(self.api.descriptor["password_key"])
-        sealed = pr.seal(password_key, b"hunter2", pr.aad_of(rid, COMMANDS))
+        sealed = pr.seal(password_key, b"hunter2", aad(rid))
         path = f"/api/v1/password-requests/{rid}"
         status, body = await self.call(key, device, "POST", path, {"sealed": canonical.b64url(sealed)})
         self.assertEqual((status, body["id"]), (200, rid))
@@ -336,7 +408,7 @@ class Routes(Base):
         self.assertEqual(status, 404)
         outcome, got = pr.wait_for_answer(rid, sleep=lambda s: None)
         host_key = pr.load_host_key(pr.host_key_path(self.config.key_file))
-        self.assertEqual(pr.open_sealed(host_key, got, pr.aad_of(rid, COMMANDS)), bytearray(b"hunter2"))
+        self.assertEqual(pr.open_sealed(host_key, got, aad(rid)), bytearray(b"hunter2"))
 
     async def test_a_refusal_is_kept_and_unknown_or_expired_requests_are_404(self):
         key, device = await self.enrolled()

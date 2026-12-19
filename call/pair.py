@@ -53,7 +53,7 @@ def password_key_of(key_file: Path) -> bytes:
 class HostSigner:
     def __init__(self, key, password_key: bytes):
         self.key = key
-        self.password_key = password_key  # host.x25519's public half, which phones seal passwords to; b"": none
+        self.password_key = password_key  # host.x25519's public half, which phones seal passwords to
 
     @classmethod
     def load_or_create(cls, path: Path) -> "HostSigner":
@@ -118,8 +118,7 @@ class HostSigner:
             "min_app_version": config.min_app_version,
             "capabilities": config.capabilities if capabilities is None else capabilities,
         }
-        if self.password_key:
-            descriptor["password_key"] = b64url(self.password_key)
+        descriptor["password_key"] = b64url(self.password_key)
         if (certificate := served_certificate(config)) is not None:
             descriptor["tls_key_sha256"] = tls_key_sha256(certificate)
         descriptor["signature"] = b64url(self.sign(canonical_json(descriptor)))

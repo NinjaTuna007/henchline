@@ -28,6 +28,11 @@ PYTHON = str(Path(sys.executable).resolve())
 READS_ITS_INPUT = [PYTHON, "-c", "import sys; p = sys.stdin.readline().strip(); print('length', len(p)); print(p)"]
 
 
+def card_aad(request: dict) -> bytes:
+    """The seal's associated data as the phone makes it, from the card's own fields."""
+    return pr.aad_of(request["id"], request["commands"], request["folder"], pr.Mode(request["mode"]), request["prompt"])
+
+
 class AskingFromThePhone(unittest.TestCase):
     def setUp(self):
         folder = Path(tempfile.mkdtemp(dir=sandbox.HOME))
@@ -45,7 +50,7 @@ class AskingFromThePhone(unittest.TestCase):
         for p in patches:
             p.start()
             self.addCleanup(p.stop)
-        for path in pr.PASSWORD_REQUESTS.glob("*.json"):
+        for path in pr.requests_folder().glob("*.json"):
             path.unlink()
 
     def ask(self, args: list[str], answer=None) -> tuple[int, str, str]:
@@ -72,7 +77,7 @@ class AskingFromThePhone(unittest.TestCase):
 
     def sealing(self, password: bytes):
         def answer(request):
-            sealed = pr.seal(self.password_key, password, pr.aad_of(request["id"], request["commands"]))
+            sealed = pr.seal(self.password_key, password, card_aad(request))
             self.assertTrue(pr.answer_sealed(request["id"], sealed, time.time()))
         return answer
 
@@ -83,13 +88,13 @@ class AskingFromThePhone(unittest.TestCase):
         self.assertNotIn("kite-secret", out)
         self.assertEqual(self.texted, [("Needs a password: test. Answer it in Henchline within 5 minutes.",
                                         "claude-1")])
-        self.assertEqual(list(pr.PASSWORD_REQUESTS.glob("*.json")), [])
+        self.assertEqual(list(pr.requests_folder().glob("*.json")), [])
 
     def test_the_card_shows_who_asks_where_and_every_command_by_its_full_path(self):
         seen = []
         self.ask(["--for", "two hosts", "--", "env", "true", "--and", "--and", "--", "env", "false"],
                  lambda request: seen.append(request) or pr.refuse(request["id"], time.time()))
-        env = str(Path("/usr/bin/env").resolve())
+        env = "/usr/bin/env"
         self.assertEqual(seen[0]["commands"], [[env, "true", "--and"], [env, "false"]])
         self.assertEqual((seen[0]["asker"], seen[0]["for"], seen[0]["mode"]), ("Claude, in kite", "two hosts", "stdin"))
 
@@ -101,8 +106,8 @@ class AskingFromThePhone(unittest.TestCase):
 
     def test_an_empty_password_is_refused_before_anything_runs(self):
         def empty(request):  # what the app and the server refuse: written here past the server's check
-            sealed = pr.seal(self.password_key, b"", pr.aad_of(request["id"], request["commands"]))
-            path = pr.PASSWORD_REQUESTS / f"{request['id']}.json"
+            sealed = pr.seal(self.password_key, b"", card_aad(request))
+            path = pr.requests_folder() / f"{request['id']}.json"
             path.write_text(json.dumps({**json.loads(path.read_text()), "sealed": sealed.hex()}))
         code, out, _ = self.ask(["--for", "test", "--", *READS_ITS_INPUT], empty)
         self.assertEqual(code, 1)
@@ -111,7 +116,7 @@ class AskingFromThePhone(unittest.TestCase):
 
     def test_a_seal_for_other_commands_is_not_run(self):
         def other(request):
-            sealed = pr.seal(self.password_key, b"kite-secret", pr.aad_of(request["id"], [["/usr/bin/id"]]))
+            sealed = pr.seal(self.password_key, b"kite-secret", card_aad({**request, "commands": [["/usr/bin/id"]]}))
             pr.answer_sealed(request["id"], sealed, time.time())
         code, out, _ = self.ask(["--for", "test", "--", *READS_ITS_INPUT], other)
         self.assertEqual(code, 1)
@@ -124,7 +129,7 @@ class AskingFromThePhone(unittest.TestCase):
             code, out, _ = self.ask(["--for", "test", "--", *READS_ITS_INPUT])
         self.assertEqual(code, 1)
         self.assertIn("nobody answered in time", out)
-        self.assertEqual(list(pr.PASSWORD_REQUESTS.glob("*.json")), [])
+        self.assertEqual(list(pr.requests_folder().glob("*.json")), [])
 
     def test_usage_mistakes_ask_nobody(self):
         for args in ([], ["--for", "x"], ["--", "true"], ["--for", "", "--", "true"], ["--for", "x", "--prompt"],

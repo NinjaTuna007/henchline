@@ -197,7 +197,6 @@ CALL_PINNED = STATE / "call.pinned"  # the agent picked on this call: another sp
 # A voice message not yet typed after this long is dropped, never typed late: the phone stops waiting at 180 s
 VOICE_NOTE_STALE = 150  # voice messages from the phone, waiting for hands-free to transcribe them
 TEXTS = STATE / "texts"  # each text an agent sent the phone (`handsfree text`): its id, who, and how far it got
-PASSWORD_REQUESTS = STATE / "password-requests"  # each `handsfree password` waiting for the phone's answer
 # Last few lines per chat (hands-free / PTT / talkback), for the phone's chat-list row — not a full mirror
 LAST_LINES = STATE / "chat.last"
 LAST_LINES_KEEP = 3  # how many lines each chat keeps
