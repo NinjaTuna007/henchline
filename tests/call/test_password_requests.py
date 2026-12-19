@@ -29,8 +29,8 @@ PYTHON = str(Path(sys.executable).resolve())
 
 
 def ask(commands=COMMANDS, now: float | None = None, mode: Mode = Mode.STDIN) -> str:
-    return pr.register("claude", "claude-1", "Claude, in kite", "/home/kite", "install foo", commands, mode, "",
-                       time.time() if now is None else now)
+    return pr.register(asker="Claude, in kite", folder="/home/kite", why="install foo", commands=commands, mode=mode,
+                       prompt="", now=time.time() if now is None else now)
 
 
 def clear_requests() -> None:
@@ -132,10 +132,11 @@ class Requests(unittest.TestCase):
         self.assertFalse(pr.refuse("ab" * 16, time.time()))
         self.assertFalse(pr.refuse("../../texts/x", time.time()))
 
-    def test_the_waiting_process_gets_the_seal_once_and_the_request_is_gone(self):
+    def test_the_waiting_process_gets_the_seal_and_once_forgotten_it_is_gone(self):
         rid = ask()
         pr.answer_sealed(rid, self.sealed, time.time())
         self.assertEqual(pr.wait_for_answer(rid, sleep=lambda s: None), (Outcome.SEALED, self.sealed))
+        pr.forget(rid)
         self.assertFalse((pr.PASSWORD_REQUESTS / f"{rid}.json").exists())
         self.assertEqual(pr.wait_for_answer(rid, sleep=lambda s: None), (Outcome.GONE, b""))
 
@@ -148,7 +149,6 @@ class Requests(unittest.TestCase):
         clock = iter([now, now + 100, now + pr.LIFETIME_S + pr.ANSWER_GRACE_S])
         self.assertEqual(pr.wait_for_answer(rid, clock=lambda: next(clock), sleep=lambda s: None),
                          (Outcome.EXPIRED, b""))
-        self.assertFalse((pr.PASSWORD_REQUESTS / f"{rid}.json").exists())
 
 
 class Preparing(unittest.TestCase):
@@ -176,9 +176,10 @@ class Preparing(unittest.TestCase):
             pr.prepare([["/usr/bin/env"], []], Mode.STDIN, None)
 
     def test_file_mode_needs_the_placeholder_in_every_command(self):
-        with self.assertRaisesRegex(Refused, "password_file"):
-            pr.prepare([["/usr/bin/env", "{password_file}"], ["/usr/bin/env"]], Mode.FILE, None)
-        self.assertEqual(len(pr.prepare([["/usr/bin/env", "--x={password_file}"]], Mode.FILE, None)), 1)
+        with mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": tempfile.mkdtemp(dir=sandbox.HOME)}):
+            with self.assertRaisesRegex(Refused, "password_file"):
+                pr.prepare([["/usr/bin/env", "{password_file}"], ["/usr/bin/env"]], Mode.FILE, None)
+            self.assertEqual(len(pr.prepare([["/usr/bin/env", "--x={password_file}"]], Mode.FILE, None)), 1)
 
 
 class Scrubbing(unittest.TestCase):
@@ -242,9 +243,16 @@ class Running(unittest.TestCase):
         self.assertEqual((code, out), (5, b"0o600 True True\n"))
         self.assertEqual(os.listdir(runtime), [])
 
-    def test_file_mode_without_a_runtime_folder_is_refused(self):
-        with mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": ""}), self.assertRaises(Refused):
-            self.run_all([python("pass") + ["{password_file}"]], Mode.FILE)
+    def test_file_mode_without_a_runtime_folder_is_refused_before_anyone_is_asked(self):
+        with mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": ""}), self.assertRaisesRegex(Refused, "XDG_RUNTIME_DIR"):
+            pr.prepare([["/usr/bin/env", "{password_file}"]], Mode.FILE, None)
+
+    def test_file_mode_keeps_the_exit_code_when_the_command_deleted_the_file(self):
+        runtime = tempfile.mkdtemp(dir=sandbox.HOME)
+        with mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": runtime}):
+            code, _, _ = self.run_all([python("import os, sys; os.unlink(sys.argv[1]); raise SystemExit(4)")
+                                       + ["{password_file}"]], Mode.FILE)
+        self.assertEqual(code, 4)
 
     def test_prompt_mode_types_it_at_the_terminal_once_the_prompt_shows(self):
         code, out, _ = self.run_all([python(
@@ -267,6 +275,16 @@ class Running(unittest.TestCase):
         self.assertIn(b"busy", out)
         self.assertIn(b"nothing was typed", err)
 
+    def test_prompt_mode_stops_a_command_that_asks_again_and_types_once(self):
+        started = time.monotonic()
+        code, out, err = self.run_all([python(
+            "import getpass; getpass.getpass('Password: '); print('wrong'); getpass.getpass('Password: ')")],
+            Mode.PROMPT, "Password:")
+        self.assertEqual(code, 1)
+        self.assertLess(time.monotonic() - started, 10)
+        self.assertIn(b"wrong", out)
+        self.assertIn(b"asked again", err)
+
     def test_prompt_mode_says_so_when_the_command_ends_without_asking(self):
         code, out, err = self.run_all([python("print('done')")], Mode.PROMPT, "Password:")
         self.assertEqual(code, 0)
@@ -282,7 +300,7 @@ class Descriptor(unittest.TestCase):
         signer = HostSigner.load_or_create(config.key_file)
         key = pr.load_host_key(pr.host_key_path(config.key_file))
         self.assertEqual(stat.S_IMODE(pr.host_key_path(config.key_file).stat().st_mode), 0o600)
-        before = HostSigner(signer.key).published(config, store)  # a server from before password_key
+        before = HostSigner(signer.key, b"").published(config, store)  # a server from before password_key
         self.assertNotIn("password_key", before)
         after = signer.published(config, store)
         self.assertEqual(canonical.unb64url(after["password_key"]), pr.public_bytes(key))

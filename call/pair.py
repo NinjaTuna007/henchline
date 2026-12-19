@@ -51,7 +51,7 @@ def password_key_of(key_file: Path) -> bytes:
 
 
 class HostSigner:
-    def __init__(self, key, password_key: bytes = b""):
+    def __init__(self, key, password_key: bytes):
         self.key = key
         self.password_key = password_key  # host.x25519's public half, which phones seal passwords to; b"": none
 

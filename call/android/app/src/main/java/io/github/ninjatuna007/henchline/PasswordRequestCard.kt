@@ -3,7 +3,6 @@ package io.github.ninjatuna007.henchline
 import android.app.Activity
 import android.app.AlertDialog
 import android.graphics.drawable.GradientDrawable
-import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.text.Editable
@@ -45,11 +44,11 @@ class PasswordRequestCard(
     private val activity: Activity,
     private val host: Host,
     private val key: RequestKey,
+    private val hostKey: ByteArray,  // its descriptor's password_key (HostDescriptor.passwordKey)
     private val request: JSONObject,
 ) {
     private val id = request.optString("id")
     private val commands = request.optJSONArray("commands") ?: JSONArray()
-    private val hostKey = HostDescriptor.passwordKey(JSONObject(host.descriptor))
     private val main = Handler(Looper.getMainLooper())
     private lateinit var dialog: AlertDialog
     private lateinit var field: EditText
@@ -66,11 +65,11 @@ class PasswordRequestCard(
 
     fun show() {
         showing.set(true)
-        val sealable = PasswordSeal.supported() && hostKey != null
         val body = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(18), dp(20), dp(12))
         }
-        body.addView(line("${request.optString("asker").ifEmpty { "An agent" }} needs a password", R.color.text, 18f, 0))
+        val asker = request.optString("asker").ifEmpty { "An agent" }
+        body.addView(line("$asker needs a password", R.color.text, 18f, 0))
         body.addView(line("For: ${request.optString("for")}", R.color.text, 15f))
         body.addView(line("On ${host.label}, in ${request.optString("folder")}", R.color.muted, 13f, 4))
         body.addView(line(when (request.optString("mode")) {
@@ -80,28 +79,28 @@ class PasswordRequestCard(
         } + if (commands.length() > 1) " The commands run in order and stop at the first that fails." else "",
             R.color.muted, 13f, 4))
         for (i in 0 until commands.length()) {
-            val argv = commands.optJSONArray(i)?.let { a -> (0 until a.length()).map { a.optString(it) } } ?: emptyList()
-            body.addView(codeBlock(activity, shown(argv)), LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(10) })
-            if (runsAnything(argv)) body.addView(line("Runs anything: this command can run any program, as you.",
+            val words = commands.optJSONArray(i) ?: JSONArray()
+            val argv = (0 until words.length()).map { words.optString(it) }
+            body.addView(codeBlock(activity, shown(argv)),
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(10) })
+            if (runsAnything(argv)) body.addView(line("Runs anything: this command can run any program.",
                 R.color.hang, 13f, 4))
         }
         body.addView(line("Answer by ${until()}. Each answer is used once.", R.color.muted, 13f, 10))
         field = EditText(activity).apply {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-            hint = "Password"; setSingleLine(); isEnabled = sealable
+            hint = "Password"; setSingleLine()
             setTextColor(activity.getColor(R.color.text)); setHintTextColor(activity.getColor(R.color.muted))
         }
-        if (sealable) body.addView(field, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
+        body.addView(field, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
-        else body.addView(line(if (!PasswordSeal.supported()) "Not supported on this phone: it needs Android 12."
-            else "${host.label} names no password key, so a password can't be sealed to it.", R.color.wait, 14f))
         refuse = button("Refuse", solid = false) { answer(JSONObject().put("refused", true), "Refused") }
         send = button("Send", solid = true) { sendPassword() }.apply { isEnabled = false; alpha = 0.4f }
         body.addView(LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.END
             addView(refuse, LinearLayout.LayoutParams(dp(100), dp(44)))
-            if (sealable) addView(send, LinearLayout.LayoutParams(dp(100), dp(44)).apply { marginStart = dp(8) })
+            addView(send, LinearLayout.LayoutParams(dp(100), dp(44)).apply { marginStart = dp(8) })
         }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(12) })
         // Send only with something typed: an empty try can lock an account (kinit's admin, for one)
@@ -127,7 +126,9 @@ class PasswordRequestCard(
             showing.set(false)
         }
         dialog.show()
-        expiresInMs()?.let { left -> main.postDelayed({ if (dialog.isShowing) close("Expired", answered = true) }, left) }
+        expiresInMs()?.let { left ->
+            main.postDelayed({ if (dialog.isShowing) close("Expired", answered = true) }, left)
+        }
     }
 
     private fun button(words: String, solid: Boolean, act: () -> Unit) = Button(activity).apply {
@@ -145,7 +146,7 @@ class PasswordRequestCard(
      *  code holds are overwritten once the seal is made. */
     private fun sendPassword() {
         val typed = field.text
-        if (typed.isEmpty() || hostKey == null) return
+        if (typed.isEmpty()) return
         val chars = CharArray(typed.length).also { typed.getChars(0, typed.length, it, 0) }
         typed.clear()
         val encoded = Charsets.UTF_8.newEncoder().encode(CharBuffer.wrap(chars))
@@ -176,10 +177,13 @@ class PasswordRequestCard(
                 when (got?.code) {
                     200 -> close(done, answered = true)
                     404 -> close("Already answered, or expired", answered = true)
-                    // Not taken: the card stays, empty, to try again (a new seal, under a new request id)
+                    // Not taken: the card stays, its field empty, to try again with a fresh seal
                     else -> {
-                        refuse.isEnabled = true; field.isEnabled = hostKey != null
-                        Toast.makeText(activity, "Couldn't reach ${host.label}: try again", Toast.LENGTH_LONG).show()
+                        refuse.isEnabled = true; field.isEnabled = true
+                        val why = if (got == null) "Couldn't reach ${host.label}"
+                            else "${host.label} answered ${got.code}: " +
+                                (got.json().optJSONObject("error")?.optString("message") ?: got.errorCode)
+                        Toast.makeText(activity, "$why. Try again.", Toast.LENGTH_LONG).show()
                     }
                 }
             }
@@ -210,14 +214,14 @@ class PasswordRequestCard(
         /** Ask each paired computer that names a password key for its waiting requests (off the main thread), and
          *  show the first one not yet answered here. Nothing while a card is up or a look is under way. */
         fun lookFor(activity: Activity) {
-            if (Build.VERSION.SDK_INT < MultiHost.MIN_SDK || !MultiHost.enabled(activity) || showing.get()) return
+            if (!MultiHost.enabled(activity) || showing.get()) return
             if (!looking.compareAndSet(false, true)) return
             Thread {
                 try {
                     val found = firstWaiting(HostRegistry.of(activity).all())
                     if (found != null) activity.runOnUiThread {
                         if (!activity.isFinishing && !activity.isDestroyed && !showing.get()) {
-                            PasswordRequestCard(activity, found.first, found.second, found.third).show()
+                            PasswordRequestCard(activity, found.host, found.key, found.hostKey, found.request).show()
                         }
                     }
                 } finally {
@@ -226,11 +230,14 @@ class PasswordRequestCard(
             }.start()
         }
 
-        private fun firstWaiting(hosts: List<Host>): Triple<Host, RequestKey, JSONObject>? {
+        private class Waiting(val host: Host, val key: RequestKey, val hostKey: ByteArray, val request: JSONObject)
+
+        private fun firstWaiting(hosts: List<Host>): Waiting? {
             for (host in hosts) {
                 if (host.revocationPending) continue
-                val named = try { JSONObject(host.descriptor).has("password_key") } catch (e: Exception) { false }
-                if (!named) continue
+                val hostKey = try { HostDescriptor.passwordKey(JSONObject(host.descriptor)) } catch (e: Exception) {
+                    null
+                } ?: continue
                 val key = HostKeys.load("host", host.hostId) ?: continue
                 val answer = try {
                     HostClient(host, key).call("GET", listOf("api", "v1", "password-requests"))
@@ -241,7 +248,8 @@ class PasswordRequestCard(
                 if (answer.code != 200 || requests == null) continue
                 for (i in 0 until requests.length()) {
                     val request = requests.optJSONObject(i) ?: continue
-                    if ("${host.hostId}/${request.optString("id")}" !in settled) return Triple(host, key, request)
+                    if ("${host.hostId}/${request.optString("id")}" in settled) continue
+                    return Waiting(host, key, hostKey, request)
                 }
             }
             return null
