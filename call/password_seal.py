@@ -100,11 +100,17 @@ def seal(host_public: bytes, password: bytes, aad: bytes, ephemeral: X25519Priva
     return ephemeral_public + nonce + body + encryptor.tag
 
 
+def check_sealed_length(sealed: bytes) -> None:
+    """ValueError when sealed can't hold a password: shorter than one byte's seal (an empty password), or longer
+    than MAX_PASSWORD_BYTES' one."""
+    if not MIN_SEALED_BYTES <= len(sealed) <= MAX_SEALED_BYTES:
+        raise ValueError(f"a sealed password is {MIN_SEALED_BYTES}..{MAX_SEALED_BYTES} bytes")
+
+
 def open_sealed(host_key: X25519PrivateKey, sealed: bytes, aad: bytes) -> bytearray:
     """The password in a seal made for host_key and aad, in a bytearray the caller overwrites once it is used.
     ValueError when the seal is malformed, for another key, or for other associated data."""
-    if not MIN_SEALED_BYTES <= len(sealed) <= MAX_SEALED_BYTES:
-        raise ValueError(f"a sealed password is {MIN_SEALED_BYTES}..{MAX_SEALED_BYTES} bytes")
+    check_sealed_length(sealed)
     ephemeral_public = sealed[:EPHEMERAL_BYTES]
     nonce = sealed[EPHEMERAL_BYTES:EPHEMERAL_BYTES + NONCE_BYTES]
     body, tag = sealed[EPHEMERAL_BYTES + NONCE_BYTES:-TAG_BYTES], sealed[-TAG_BYTES:]

@@ -46,5 +46,6 @@ class ShownCommandTest {
             ShownCommand.shown(listOf("/usr/bin/rm", "\u202Efdp.exe", "a\u200Bb", "x\ty", "p\u2028q",
                 "z" + String(Character.toChars(0xE0041)))))
         assertEquals("caf\u00e9", ShownCommand.shown(listOf("caf\u00e9")).removeSurrounding("'"))
+        assertEquals("/home/kite/\\u{202E}gpj.sh", ShownCommand.visible("/home/kite/\u202Egpj.sh"))  // a folder
     }
 }

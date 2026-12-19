@@ -90,10 +90,10 @@ class Requests(unittest.TestCase):
         self.assertFalse(pr.answer_sealed(other, self.sealed, time.time()))
 
     def test_an_empty_or_oversized_seal_is_refused(self):
-        rid = ask()
+        ask()
         for wrong in (bytes(32 + 12 + 16), bytes(ps.MAX_SEALED_BYTES + 1)):
             with self.assertRaises(ValueError):
-                pr.answer_sealed(rid, wrong, time.time())
+                ps.check_sealed_length(wrong)
         self.assertEqual(len(pr.pending(time.time())), 1)
 
     def test_unknown_and_malformed_ids_are_not_waiting(self):

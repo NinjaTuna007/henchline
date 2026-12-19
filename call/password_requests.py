@@ -36,11 +36,10 @@ REQUEST_ID = re.compile(r"[0-9a-f]{32}")
 
 class Mode(enum.StrEnum):
     """How the commands get the password: STDIN, the password and a newline on their standard input; FILE, a
-    private file whose path replaces PLACEHOLDER; PROMPT, typed once at a terminal prompt (a pty)."""
+    private file whose path replaces {password_file}; PROMPT, typed once at a terminal prompt (a pty)."""
     STDIN = "stdin"
     FILE = "file"
     PROMPT = "prompt"
-
 
 
 def requests_folder() -> Path:
@@ -131,11 +130,8 @@ def _answer(request_id: str, fields: dict, now: float) -> bool:
 
 
 def answer_sealed(request_id: str, sealed: bytes, now: float) -> bool:
-    """The phone's sealed password, kept for the waiting process. False when the request isn't waiting (unknown,
-    answered or expired); ValueError when the seal's length can't be one of a password (empty, or too long)."""
-    from call.password_seal import MAX_SEALED_BYTES, MIN_SEALED_BYTES  # here: that module imports this one
-    if not MIN_SEALED_BYTES <= len(sealed) <= MAX_SEALED_BYTES:
-        raise ValueError(f"a sealed password is {MIN_SEALED_BYTES}..{MAX_SEALED_BYTES} bytes")
+    """The phone's sealed password (its length checked by password_seal.check_sealed_length), kept for the waiting
+    process. False when the request isn't waiting (unknown, answered, expired, or its process gone)."""
     return _answer(request_id, {"sealed": sealed.hex()}, now)
 
 

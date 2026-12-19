@@ -27,7 +27,7 @@ from urllib.parse import unquote
 
 from aiohttp import web
 
-from call import auth, password_requests
+from call import auth, password_requests, password_seal
 from call.auth import ApiError, SignedRequest
 from call.canonical import b64url, pairing_bytes, rfc3339, unb64url
 from call.host_config import HostConfig
@@ -499,7 +499,9 @@ async def answer_password_request(request: web.Request, api: Api, signed_request
         taken = password_requests.refuse(target, now)
     elif set(body) == {"sealed"} and isinstance(body["sealed"], str):
         try:
-            taken = password_requests.answer_sealed(target, unb64url(body["sealed"]), now)
+            sealed = unb64url(body["sealed"])
+            password_seal.check_sealed_length(sealed)
+            taken = password_requests.answer_sealed(target, sealed, now)
         except ValueError as exc:
             raise ApiError(422, "validation_failed", f"sealed: {exc}", request_id=rid) from None
     else:

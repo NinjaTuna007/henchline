@@ -51,29 +51,19 @@ def resolve_commands(commands: list[list[str]], mode: Mode, search_path: str | N
     return resolved
 
 
-SUDO_VALUED = {"-u", "-g", "-p", "-C", "-D", "-h", "-R", "-T", "-U", "-r", "-t"}  # sudo options that take a value
-
-
 def _sudo_may_skip_stdin(argv: list[str]) -> bool:
-    """argv is sudo reading the password from stdin (-S) without -k: with credentials cached from an earlier sudo
-    (the first of several --and commands, for one) it reads nothing, and the password reaches the command."""
-    if Path(argv[0]).name != "sudo":
+    """argv runs a sudo that reads the password from stdin (-S) without -k anywhere: with credentials cached from an
+    earlier sudo (the first of several --and commands, or on the remote end of `ssh host sudo -S`) it reads nothing,
+    and the password reaches the command it runs. Read broadly, without parsing sudo's own options: any word named
+    sudo, a later -S, --stdin or short cluster with S, and no -k, --reset-timestamp or short cluster with k."""
+    def short_cluster_has(word: str, letter: str) -> bool:
+        return word.startswith("-") and not word.startswith("--") and letter in word[1:]
+    names = [Path(word).name for word in argv]
+    if "sudo" not in names:
         return False
-    stdin = reset = False
-    at = 1
-    while at < len(argv) and argv[at].startswith("-") and argv[at] != "--":
-        word = argv[at]
-        if word.startswith("--"):
-            stdin |= word == "--stdin"
-            reset |= word == "--reset-timestamp"
-        else:
-            for j, letter in enumerate(word[1:], 1):
-                stdin |= letter == "S"
-                reset |= letter == "k"
-                if f"-{letter}" in SUDO_VALUED:
-                    at += j == len(word) - 1  # its value is the next word, unless it was attached
-                    break
-        at += 1
+    after = argv[names.index("sudo") + 1:]
+    stdin = any(word == "--stdin" or short_cluster_has(word, "S") for word in after)
+    reset = any(word == "--reset-timestamp" or short_cluster_has(word, "k") for word in argv)
     return stdin and not reset
 
 
@@ -92,6 +82,11 @@ def resolve_program(name: str, search_path: str | None) -> str:
             raise NotAsked(f"{shown}: not run with a password, since you can change {place} (use a program that "
                           "only root can change)")
         if not hop.is_symlink():
+            # The whole path resolved too: a link to a folder (/usr/local/bin -> somewhere) on the way is a hop of
+            # its own, whose target's folders count
+            if (place := _writable_place(Path(shown).resolve())) is not None:
+                raise NotAsked(f"{shown}: not run with a password, since you can change {place} (use a program "
+                               "that only root can change)")
             return shown
         hop = Path(os.path.normpath(hop.parent / hop.readlink()))
     raise NotAsked(f"{shown}: too many links")
@@ -104,9 +99,10 @@ def _writable_place(path: Path) -> Path | None:
 
 
 def writable_paths(commands: list[list[str]], folder: str) -> list[list[str]]:
-    """Per command, the arguments after the program that name an existing file or folder this user could change
-    (it or a folder above it is writable), relative ones from folder: a script or playbook the agent could edit
-    runs with the password too, so the card says so. "--opt=PATH" counts by its PATH."""
+    """Per command, the arguments after the program that name a file or folder this user could change (it or a
+    folder above it is writable), relative ones from folder: a script or playbook the agent could edit runs with
+    the password too, so the card says so. A bare word counts only when it exists; one with a slash also when it
+    doesn't yet, by the nearest existing folder on its way. "--opt=PATH" counts by its PATH."""
     found = []
     for argv in commands:
         mine = []
@@ -114,8 +110,14 @@ def writable_paths(commands: list[list[str]], folder: str) -> list[list[str]]:
             candidate = word.split("=", 1)[1] if word.startswith("-") and "=" in word else word
             if not candidate or candidate.startswith("-") or PLACEHOLDER in candidate:
                 continue
-            path = Path(folder, candidate)
-            if os.path.lexists(path) and _writable_place(Path(os.path.abspath(path))) is not None:
+            path = Path(os.path.abspath(Path(folder, candidate)))
+            if "/" in candidate:
+                # A path counts even before it exists (a ./setup.sh written after the card shows): by the nearest
+                # part of it that does
+                path = next(place for place in (path, *path.parents) if os.path.lexists(place))
+            elif not os.path.lexists(path):
+                continue
+            if _writable_place(path) is not None:
                 mine.append(candidate)
         found.append(mine)
     return found
