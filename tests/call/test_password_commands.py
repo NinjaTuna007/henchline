@@ -14,7 +14,7 @@ from unittest import mock
 
 from tests import sandbox
 
-from call import password_commands as pc
+from call import password_askpass as pa, password_commands as pc
 from call.password_commands import NotAsked, Scrubber
 from call.password_requests import Mode
 
@@ -268,22 +268,22 @@ read line; echo "stdin [$line] $?"
 
     def test_sudo_is_pointed_at_the_helper_the_pam_rule_knows(self):
         # This computer's PAM drops face and fingerprint only for a SUDO_ASKPASS ending in /henchline-askpass
-        server = pc._Askpass(bytearray(b"hunter2"))
+        server = pa._Askpass(bytearray(b"hunter2"))
         self.addCleanup(server.close)
         self.assertTrue(server.env["SUDO_ASKPASS"].endswith("/henchline-askpass"))
         self.assertTrue(os.access(server.env["SUDO_ASKPASS"], os.X_OK))
 
     def test_a_broken_listener_ends_the_server_rather_than_spinning(self):
-        server = pc._Askpass(bytearray(b"hunter2"))
+        server = pa._Askpass(bytearray(b"hunter2"))
         self.addCleanup(server.close)
         server.listener.close()  # accept now fails with OSError at once, every time
         server.thread.join(2)
         self.assertFalse(server.thread.is_alive())
 
     def test_a_process_outside_the_command_is_turned_away_and_doesnt_count(self):
-        server = pc._Askpass(bytearray(b"hunter2"))
+        server = pa._Askpass(bytearray(b"hunter2"))
         self.addCleanup(server.close)
-        with mock.patch.object(pc, "_descends_from", lambda pid, ancestor: False):
+        with mock.patch.object(pa, "_descends_from", lambda pid, ancestor: False):
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as stranger:
                 stranger.connect(server.path)
                 self.assertEqual(stranger.recv(64), b"")
