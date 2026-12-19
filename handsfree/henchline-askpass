@@ -8,7 +8,7 @@ import os
 import socket
 import sys
 
-SOCKET_VARIABLE = "HENCHLINE_ASKPASS_SOCKET"  # call/password_commands.ASKPASS_SOCKET_VARIABLE
+SOCKET_VARIABLE = "HENCHLINE_ASKPASS_SOCKET"  # call/password_askpass.ASKPASS_SOCKET_VARIABLE
 
 
 def main() -> int:
