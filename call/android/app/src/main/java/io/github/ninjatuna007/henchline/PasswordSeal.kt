@@ -1,6 +1,6 @@
 package io.github.ninjatuna007.henchline
 
-import org.json.JSONArray
+import org.json.JSONObject
 import java.security.KeyFactory
 import java.security.MessageDigest
 import java.security.SecureRandom
@@ -20,9 +20,9 @@ import javax.crypto.spec.SecretKeySpec
  *
  *     sealed = eph_pub(32) || nonce(12) || AES-256-GCM(key, nonce, password, aad) with its 16-byte tag
  *     key    = HKDF-SHA256(X25519(eph, password_key), salt = eph_pub || password_key, info = "henchline password v1")
- *     aad    = request id (ASCII) || SHA-256(RFC 8785 JSON of the commands)
+ *     aad    = request id (ASCII) || SHA-256(RFC 8785 JSON of {commands, folder, mode, prompt})
  *
- *     val aad = PasswordSeal.aad(request.getString("id"), request.getJSONArray("commands"))
+ *     val aad = PasswordSeal.aad(request)  // the request as GET /api/v1/password-requests listed it
  *     val sealed = PasswordSeal.seal(hostKey, passwordBytes, aad)  // then POST {"sealed": b64url(sealed)}
  *
  * X25519 is the platform's XDH (Android 12+): it is only used for paired computers, which need Android 13.
@@ -37,9 +37,15 @@ object PasswordSeal {
     private val PUBLIC_PREFIX = byteArrayOf(0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x6e, 0x03, 0x21, 0x00)
     private val BASE_POINT = ByteArray(KEY_BYTES).also { it[0] = 9 }  // X25519's generator, u = 9
 
-    /** The seal's associated data for that request and its commands, exactly as the computer listed them. */
-    fun aad(requestId: String, commands: JSONArray): ByteArray =
-        requestId.toByteArray(Charsets.US_ASCII) + MessageDigest.getInstance("SHA-256").digest(Canonical.jcs(commands))
+    /** The seal's associated data for a request as the computer listed it: its id, and everything its card shows
+     *  about what runs (the commands, the folder, how the password is given), so a seal fits nothing else. */
+    fun aad(request: JSONObject): ByteArray {
+        val shown = JSONObject().put("commands", request.getJSONArray("commands"))
+            .put("folder", request.getString("folder")).put("mode", request.getString("mode"))
+            .put("prompt", request.getString("prompt"))
+        return request.getString("id").toByteArray(Charsets.US_ASCII) +
+            MessageDigest.getInstance("SHA-256").digest(Canonical.jcs(shown))
+    }
 
     /** password sealed to hostKey (raw 32 bytes) for aad, with a fresh ephemeral key and nonce. */
     fun seal(hostKey: ByteArray, password: ByteArray, aad: ByteArray,

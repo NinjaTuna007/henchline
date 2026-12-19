@@ -33,8 +33,10 @@ import java.util.concurrent.atomic.AtomicBoolean
  * The request comes from GET /api/v1/password-requests on the computer, one of:
  *
  *     {"id": "3f…", "asker": "Claude, in henchline", "folder": "/home/…", "for": "install foo",
- *      "commands": [["/usr/bin/sudo", "-S", "apt", "install", "foo"]], "mode": "stdin", "prompt": "",
- *      "expires_at": "2026-12-19T12:05:00Z"}
+ *      "commands": [["/usr/bin/sudo", "-S", "-k", "./setup.sh"]], "writable": [["./setup.sh"]], "mode": "stdin",
+ *      "prompt": "", "expires_at": "2026-12-19T12:05:00Z"}
+ *
+ * writable: per command, the files it names that the agent could change: each gets a red line too.
  *
  * and the answer goes to POST /api/v1/password-requests/{id}. MainActivity calls lookFor(activity) as it polls the
  * laptop's texts; a request is asked about once per app run unless the card was closed without an answer.
@@ -84,6 +86,11 @@ class PasswordRequestCard(
             body.addView(codeBlock(activity, shown(argv)),
                 LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(10) })
+            val changeable = request.optJSONArray("writable")?.optJSONArray(i) ?: JSONArray()
+            for (j in 0 until changeable.length()) {
+                body.addView(line("Runs ${shown(listOf(changeable.optString(j)))}, which the agent can change.",
+                    R.color.hang, 13f, 4))
+            }
             if (runsAnything(argv)) body.addView(line("Runs anything: this command can run any program.",
                 R.color.hang, 13f, 4))
         }
@@ -154,7 +161,7 @@ class PasswordRequestCard(
         val password = ByteArray(encoded.remaining()).also { encoded.get(it) }
         encoded.array().fill(0)
         val sealed = try {
-            PasswordSeal.seal(hostKey, password, PasswordSeal.aad(id, commands))
+            PasswordSeal.seal(hostKey, password, PasswordSeal.aad(request))
         } catch (e: Exception) {
             null
         } finally {
@@ -320,10 +327,19 @@ class PasswordRequestCard(
         }
 
         private val PLAIN = Regex("[A-Za-z0-9_@%+=:,./{}-]+")
+        private val INVISIBLE = setOf(Character.CONTROL, Character.FORMAT, Character.LINE_SEPARATOR,
+            Character.PARAGRAPH_SEPARATOR).map { it.toInt() }.toSet()
 
-        /** argv as one line a person reads as the words it is: plain words bare, anything else in single quotes. */
-        fun shown(argv: List<String>): String = argv.joinToString(" ") {
-            if (PLAIN.matches(it)) it else "'" + it.replace("'", "'\\''") + "'"
+        /** argv as one line a person reads as the words it is: plain words bare, anything else in single quotes, and
+         *  every control, format (bidi, zero-width) or line-separating character written as \u{XXXX}, so none can
+         *  reorder, hide or break what is shown. */
+        fun shown(argv: List<String>): String = argv.joinToString(" ") { word ->
+            val visible = buildString {
+                word.codePoints().forEach { c ->
+                    if (Character.getType(c) in INVISIBLE) append("\\u{%04X}".format(c)) else appendCodePoint(c)
+                }
+            }
+            if (PLAIN.matches(visible)) visible else "'" + visible.replace("'", "'\\''") + "'"
         }
     }
 }

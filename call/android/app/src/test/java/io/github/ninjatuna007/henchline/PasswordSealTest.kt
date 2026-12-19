@@ -14,8 +14,14 @@ class PasswordSealTest {
     private val vector = JSONObject(javaClass.classLoader!!.getResource("password-seal.json")!!.readText())
     private fun raw(name: String) = Canonical.unb64url(vector.getString(name))
 
-    @Test fun associatedDataIsTheRequestIdAndTheCommandsDigest() {
-        assertArrayEquals(raw("aad"), PasswordSeal.aad(vector.getString("request_id"), vector.getJSONArray("commands")))
+    /** The vector as GET /api/v1/password-requests would list it. */
+    private fun request() = JSONObject().put("id", vector.getString("request_id"))
+        .put("commands", JSONArray(vector.getJSONArray("commands").toString()))
+        .put("folder", vector.getString("folder"))
+        .put("mode", vector.getString("mode")).put("prompt", vector.getString("prompt"))
+
+    @Test fun associatedDataIsTheRequestIdAndTheCardsDigest() {
+        assertArrayEquals(raw("aad"), PasswordSeal.aad(request()))
     }
 
     @Test fun theSealIsTheLaptopsByteForByte() {
@@ -25,9 +31,11 @@ class PasswordSealTest {
         assertArrayEquals(raw("ephemeral_public"), sealed.copyOfRange(0, 32))
     }
 
-    @Test fun otherCommandsGiveOtherAssociatedData() {
-        val other = JSONArray(vector.getJSONArray("commands").toString()).put(JSONArray().put("/usr/bin/id"))
-        assertFalse(raw("aad").contentEquals(PasswordSeal.aad(vector.getString("request_id"), other)))
+    @Test fun anythingElseOnTheCardGivesOtherAssociatedData() {
+        val changes = listOf<(JSONObject) -> Unit>(
+            { it.getJSONArray("commands").put(JSONArray().put("/usr/bin/id")) },
+            { it.put("folder", "/tmp") }, { it.put("mode", "stdin") }, { it.put("prompt", "Password:") })
+        for (change in changes) assertFalse(raw("aad").contentEquals(PasswordSeal.aad(request().also(change))))
     }
 
     @Test fun eachSealIsFresh() {

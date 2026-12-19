@@ -40,4 +40,12 @@ class PasswordRequestCardTest {
         assertEquals("/usr/bin/env 'two words' '' 'it'\\''s' --file={password_file}",
             PasswordRequestCard.shown(listOf("/usr/bin/env", "two words", "", "it's", "--file={password_file}")))
     }
+
+    @Test fun invisibleCharactersAreWrittenOut() {
+        // A right-to-left override, a zero-width space, a tab, a line separator and a tag character (outside the BMP)
+        assertEquals("/usr/bin/rm '\\u{202E}fdp.exe' 'a\\u{200B}b' 'x\\u{0009}y' 'p\\u{2028}q' 'z\\u{E0041}'",
+            PasswordRequestCard.shown(listOf("/usr/bin/rm", "\u202Efdp.exe", "a\u200Bb", "x\ty", "p\u2028q",
+                "z" + String(Character.toChars(0xE0041)))))
+        assertEquals("caf\u00e9", PasswordRequestCard.shown(listOf("caf\u00e9")).removeSurrounding("'"))
+    }
 }
