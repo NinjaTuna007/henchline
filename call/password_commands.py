@@ -51,20 +51,43 @@ def resolve_commands(commands: list[list[str]], mode: Mode, search_path: str | N
     return resolved
 
 
+SUDO_VALUED = set("ugpCDhRTUrt")  # sudo's short options that take the next word (or the rest of the cluster)
+SUDO_VALUED_LONG = {"--user", "--group", "--prompt", "--chdir", "--host", "--close-from", "--role", "--type",
+                    "--other-user", "--command-timeout", "--chroot"}
+
+
+def _sudo_resets(options: list[str]) -> bool:
+    """Whether sudo's own options (the words after it) include -k or --reset-timestamp: read up to "--" or its
+    command, past each valued option's value, so a -k of the command's own (sort -k2) or of ssh's doesn't count."""
+    at = 0
+    while at < len(options) and options[at].startswith("-") and options[at] != "--":
+        word = options[at]
+        if word.startswith("--"):
+            if word == "--reset-timestamp":
+                return True
+            at += 2 if word in SUDO_VALUED_LONG else 1  # "--user=root" carries its value
+            continue
+        for j, letter in enumerate(word[1:], 1):
+            if letter == "k":
+                return True
+            if letter in SUDO_VALUED:
+                at += j == len(word) - 1  # its value is the next word, unless the cluster's rest is the value
+                break
+        at += 1
+    return False
+
+
 def _sudo_may_skip_stdin(argv: list[str]) -> bool:
-    """argv runs a sudo that reads the password from stdin (-S) without -k anywhere: with credentials cached from an
-    earlier sudo (the first of several --and commands, or on the remote end of `ssh host sudo -S`) it reads nothing,
-    and the password reaches the command it runs. Read broadly, without parsing sudo's own options: any word named
-    sudo, a later -S, --stdin or short cluster with S, and no -k, --reset-timestamp or short cluster with k."""
-    def short_cluster_has(word: str, letter: str) -> bool:
-        return word.startswith("-") and not word.startswith("--") and letter in word[1:]
-    names = [Path(word).name for word in argv]
-    if "sudo" not in names:
-        return False
-    after = argv[names.index("sudo") + 1:]
-    stdin = any(word == "--stdin" or short_cluster_has(word, "S") for word in after)
-    reset = any(word == "--reset-timestamp" or short_cluster_has(word, "k") for word in argv)
-    return stdin and not reset
+    """argv runs a sudo that may take the password from stdin (-S) without its own -k: with credentials cached from
+    an earlier sudo (the first of several --and commands, or on the remote end of `ssh host sudo -S`) it reads
+    nothing, and the password reaches the command it runs. Whether a sudo reads stdin is read broadly (a -S,
+    --stdin or short cluster with S anywhere after it); its -k only from its own options."""
+    def reads_stdin(word: str) -> bool:
+        return word == "--stdin" or (word.startswith("-") and not word.startswith("--") and "S" in word[1:])
+    for at, word in enumerate(argv):
+        if Path(word).name == "sudo" and any(map(reads_stdin, argv[at + 1:])) and not _sudo_resets(argv[at + 1:]):
+            return True
+    return False
 
 
 def resolve_program(name: str, search_path: str | None) -> str:
@@ -76,20 +99,21 @@ def resolve_program(name: str, search_path: str | None) -> str:
     if not found or not os.path.isfile(found) or not os.access(found, os.X_OK):
         raise NotAsked(f"{name}: no such program")
     shown = os.path.abspath(found)
-    hop = Path(shown)
-    for _ in range(40):  # each link on the way, as the kernel follows them (40: its own limit)
-        if (place := _writable_place(hop)) is not None:
-            raise NotAsked(f"{shown}: not run with a password, since you can change {place} (use a program that "
-                          "only root can change)")
+    # Each link on the way as the kernel follows them (40: its own limit), then the whole path resolved: a link to
+    # a folder (/usr/local/bin -> somewhere) is a hop too, whose target's folders count
+    hops, hop = [], Path(shown)
+    for _ in range(40):
+        hops.append(hop)
         if not hop.is_symlink():
-            # The whole path resolved too: a link to a folder (/usr/local/bin -> somewhere) on the way is a hop of
-            # its own, whose target's folders count
-            if (place := _writable_place(Path(shown).resolve())) is not None:
-                raise NotAsked(f"{shown}: not run with a password, since you can change {place} (use a program "
-                               "that only root can change)")
-            return shown
+            break
         hop = Path(os.path.normpath(hop.parent / hop.readlink()))
-    raise NotAsked(f"{shown}: too many links")
+    else:
+        raise NotAsked(f"{shown}: too many links")
+    hops.append(Path(shown).resolve())
+    if (place := next(filter(None, map(_writable_place, hops)), None)) is not None:
+        raise NotAsked(f"{shown}: not run with a password, since you can change {place} (use a program that only "
+                       "root can change)")
+    return shown
 
 
 def _writable_place(path: Path) -> Path | None:

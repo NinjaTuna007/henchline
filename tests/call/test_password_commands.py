@@ -63,14 +63,18 @@ class Preparing(unittest.TestCase):
         search = os.path.dirname(sudo)
         for argv in (["sudo", "-S", "true"], ["sudo", "-u", "kite", "-S", "true"], ["sudo", "--stdin", "id"],
                      ["sudo", "--user", "root", "-S", "id"], ["sudo", "-nS", "id"],
-                     ["env", "LANG=C", "sudo", "-S", "id"], ["ssh", "kite", "sudo", "-S", "id"]):
+                     ["env", "LANG=C", "sudo", "-S", "id"], ["ssh", "kite", "sudo", "-S", "id"],
+                     ["sudo", "-S", "sort", "-k2", "f"], ["ssh", "-k", "kite", "sudo", "-S", "id"],
+                     ["sudo", "-u", "-k", "-S", "id"], ["sudo", "-S", "--user", "-k", "id"]):
             if argv[0] != "sudo" and not shutil.which(argv[0]):
                 continue
             with self.assertRaisesRegex(NotAsked, "add -k", msg=argv):
                 pc.resolve_commands([argv], Mode.STDIN, search + ":/usr/bin:/bin")
         for argv in (["sudo", "-S", "-k", "true"], ["sudo", "-kS", "true"], ["sudo", "-Sk", "-u", "kite", "true"],
                      ["sudo", "-S", "--reset-timestamp", "true"], ["sudo", "-u", "kite", "true"],
-                     ["env", "sudo", "-S", "-k", "id"], ["ssh", "kite", "sudo", "-Sk", "id"], ["env", "-S", "id"]):
+                     ["env", "sudo", "-S", "-k", "id"], ["ssh", "kite", "sudo", "-Sk", "id"], ["env", "-S", "id"],
+                     ["sudo", "-u", "root", "-S", "-k", "id"], ["sudo", "--user=root", "-Sk", "id"],
+                     ["sudo", "-uroot", "-k", "-S", "id"]):
             if argv[0] != "sudo" and not shutil.which(argv[0]):
                 continue
             self.assertEqual(len(pc.resolve_commands([argv], Mode.STDIN, search + ":/usr/bin:/bin")), 1, argv)
