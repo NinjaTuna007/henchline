@@ -2,17 +2,20 @@ package io.github.ninjatuna007.henchline
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.res.ColorStateList
 import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
 import android.text.Editable
 import android.text.InputType
+import android.text.method.PasswordTransformationMethod
 import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.EditText
+import android.widget.ImageButton
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -97,11 +100,33 @@ class PasswordRequestCard(
         }
         body.addView(line("Answer by ${until()}. Each answer is used once.", R.color.muted, 13f, 10))
         field = EditText(activity).apply {
+            // setSingleLine first: it sets its own transformation, which would replace the password dots
+            setSingleLine()
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-            hint = "Password"; setSingleLine()
+            transformationMethod = PasswordTransformationMethod.getInstance()
+            hint = "Password"
             setTextColor(activity.getColor(R.color.text)); setHintTextColor(activity.getColor(R.color.muted))
         }
-        body.addView(field, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
+        // Hidden each time the card opens: it is answered away from the desk, where someone may see the screen.
+        // The eye is for checking a long password before Send, since a wrong one can count toward a lockout.
+        val show = ImageButton(activity).apply {
+            setImageResource(R.drawable.ic_eye)
+            imageTintList = ColorStateList.valueOf(activity.getColor(R.color.cyan))
+            background = null
+            contentDescription = "Show the password"
+            setOnClickListener {
+                val hidden = field.transformationMethod is PasswordTransformationMethod
+                field.transformationMethod = if (hidden) null else PasswordTransformationMethod.getInstance()
+                field.setSelection(field.text.length)
+                setImageResource(if (hidden) R.drawable.ic_eye_off else R.drawable.ic_eye)
+                contentDescription = if (hidden) "Hide the password" else "Show the password"
+            }
+        }
+        body.addView(LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            addView(field, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            addView(show, LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginStart = dp(4) })
+        }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
         refuse = button("Refuse", solid = false) { answer(JSONObject().put("refused", true), "Refused") }
         send = button("Send", solid = true) { sendPassword() }.apply { isEnabled = false; alpha = 0.4f }
