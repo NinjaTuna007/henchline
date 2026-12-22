@@ -671,13 +671,15 @@ def agents() -> dict:
               for s in running]
     for entry, s in zip(listed, running):
         entry["state"] = "running"
-        # One row per chat: the user is told when it is open in a second terminal, where replies don't go. Only
-        # Claude's copies are counted: its own records make that cheap, other agents' would scan every process
+        # One row per chat: the user is told when it is open in more than one terminal, as replies go to the copy
+        # started last only. Only Claude's copies are counted: its own records make that cheap, other agents'
+        # would scan every process
         chat = resume.chat_id(s.session) if s.agent == "claude" else ""
-        found = resume.newest_running(s.agent, chat) if chat else None
-        _, _, _, copies = found or (0, Tab(), 0, 0)
-        if copies > 1:
+        copies = len(resume.copies_of(s.agent, chat)) if chat else 0
+        if copies == 2:
             entry["name"] += " (open twice)"
+        elif copies > 2:
+            entry["name"] += f" (open {copies} times)"
     try:
         gone = others({e["session"] for e in listed}, over)
     except Exception as e:  # a bad record must not empty the phone's list either

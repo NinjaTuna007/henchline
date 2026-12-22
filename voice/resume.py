@@ -226,6 +226,16 @@ def terminal_of(pid: int, environ: bytes) -> Tab:
     return tab
 
 
+def copies_of(agent: str, chat: str) -> list[int]:
+    """The pids of every process running this chat, without asking which terminal each is in. For Claude, from
+    the record Claude Code writes for each of its running processes: no process's environment is read, which
+    matters because the phone's chat list asks for each chat. Other agents: every process is looked at."""
+    if agent == "claude":
+        pids = [int(path.stem) for path in (Path.home() / ".claude/sessions").glob("*.json") if path.stem.isdigit()]
+        return [pid for pid in pids if claude_record(pid) == chat]
+    return [pid for pid, _ in find_running(agent, chat)]
+
+
 def newest_running(agent: str, chat: str) -> tuple[int, Tab, int, int] | None:
     """The copy of this chat started last that runs in a terminal: (its pid, its tab, when it started in clock ticks
     since boot, how many processes run the chat, in a terminal or not). When no copy is in a terminal, the copy
@@ -233,15 +243,8 @@ def newest_running(agent: str, chat: str) -> tuple[int, Tab, int, int] | None:
     another terminal) leaves the first copy running with the same id, and the user works in the newer one."""
     from voice.desktop import Tab
     from voice.agents import started
-    if agent == "claude":
-        # Claude Code writes a record for each of its running processes: its copies are found there without
-        # reading every process's environment, which matters because the phone's chat list asks for each chat
-        pids = [int(path.stem) for path in (Path.home() / ".claude/sessions").glob("*.json") if path.stem.isdigit()]
-        pids = [pid for pid in pids if claude_record(pid) == chat]
-    else:
-        pids = [pid for pid, _ in find_running(agent, chat)]
-    born = {pid: started(pid) for pid in pids}
-    copies = sorted((pid for pid in pids if born[pid]), key=born.get, reverse=True)  # 0: it has exited since
+    born = {pid: started(pid) for pid in copies_of(agent, chat)}
+    copies = sorted((pid for pid in born if born[pid]), key=born.get, reverse=True)  # 0: it has exited since
     for pid in copies:  # newest first: usually the first one has its tab
         try:
             environ = Path(f"/proc/{pid}/environ").read_bytes()
