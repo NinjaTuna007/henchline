@@ -283,6 +283,19 @@ class Placing(unittest.TestCase):
         self.assertEqual((self.speaker.tab, self.speaker.pid, self.speaker.born), (Tab("tmux", "%2"), 12, 120))
         save.assert_called_once()
 
+    def test_the_pinned_copy_started_last_is_not_looked_up_again(self):
+        self.speaker.tab, self.speaker.pid, self.speaker.born = Tab("tmux", "%2"), 12, 120
+        with mock.patch("voice.resume.copies_of", return_value=[11, 12]), \
+                mock.patch("voice.agents.started", side_effect={11: 110, 12: 120}.get), \
+                mock.patch("voice.resume.newest_running") as newest, \
+                mock.patch("voice.resume.terminal_of") as terminal, \
+                mock.patch.object(routing.Speaker, "save") as save:
+            found = self.speaker.follow_newest()
+        self.assertEqual(found, (12, Tab("tmux", "%2"), 120, 2))
+        newest.assert_not_called()
+        terminal.assert_not_called()
+        save.assert_not_called()
+
     def test_a_record_whose_tab_closed_follows_the_copy_still_running(self):
         session = "claude-" + self.CHAT
         path = routing.SPEAKERS / f"{session}.json"
