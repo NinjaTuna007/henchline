@@ -188,8 +188,8 @@ class CrewEntries(unittest.TestCase):
             listed = server.agents()["agents"]
         self.assertEqual((listed[0]["launcher"], listed[0]["name"]), ("my-local", "my-local, in project"))
 
-    def listed_with_copies(self, pids: list[int]) -> list[str]:
-        """The names agents() lists for one Claude chat that these processes run."""
+    def listed_with_copies(self, pids: list[int], title: str = "") -> list[str]:
+        """The names agents() lists for one Claude chat that these processes run, with that chat title."""
         speaker = Speaker("claude-7f867b40-b715-4c23-92d6-66484e6c3381", "claude", "project", PANE)
         with mock.patch.object(server, "recent_speakers", return_value=[speaker]), \
                 mock.patch.object(server.routing, "reachable", return_value=True), \
@@ -198,13 +198,18 @@ class CrewEntries(unittest.TestCase):
                 mock.patch.object(server, "desktop", return_value=mock.Mock(**{"locked.return_value": False})), \
                 mock.patch.object(server, "spawned", return_value=[]), \
                 mock.patch.object(server, "others", return_value=[]), \
-                mock.patch.object(server, "chat_named", return_value=""):
+                mock.patch.object(server, "chat_named", return_value=title):
             return [entry["name"] for entry in server.agents()["agents"]]
 
     def test_a_chat_open_in_several_terminals_is_one_row_that_says_so(self):
         self.assertEqual(self.listed_with_copies([11]), ["Claude, in project"])
         self.assertEqual(self.listed_with_copies([11, 12]), ["Claude, in project (open twice)"])
         self.assertEqual(self.listed_with_copies([11, 12, 13]), ["Claude, in project (open 3 times)"])
+
+    def test_the_note_comes_before_the_chat_title(self):
+        # The phone's list shows the name up to " · " only, so a note after the title would never be seen
+        self.assertEqual(self.listed_with_copies([11, 12], " · Fix the build"),
+                         ["Claude, in project (open twice) · Fix the build"])
 
 
 if __name__ == "__main__":
