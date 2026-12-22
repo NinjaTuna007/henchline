@@ -241,7 +241,6 @@ class Discovery(unittest.TestCase):
         saved = routing.Speaker.load(self.speakers / f"{session}.json")
         self.assertEqual((saved.tab, saved.pid, saved.born), (Tab("tmux", "%8"), 66, 77))
 
-
     def test_a_quiet_chat_open_twice_comes_back_with_its_launcher(self):
         session = "claude-" + self.CHAT
         known = routing.Speaker(session, "claude", "driver_pkg", Tab("tmux", "%8"), at=1, pid=66, born=77)
@@ -256,6 +255,7 @@ class Discovery(unittest.TestCase):
         saved = routing.Speaker.load(self.speakers / f"{session}.json")
         self.assertEqual((saved.tab, saved.pid, saved.launcher), (Tab("tmux", "%8"), 66, "my-local"))
         self.assertGreater(saved.at, 1)
+
 
 class Placing(unittest.TestCase):
     """A dead chat is resumed once. Two live copies are left alone, and a resume that never pins is not started again."""
