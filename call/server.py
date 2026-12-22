@@ -658,8 +658,17 @@ def agents() -> dict:
         print(f"ended: {e}", file=sys.stderr)
         over = []
     running = [s for s in recent_speakers() if routing.reachable(s)]
+    # One row per chat: the user is told when it is open in more than one terminal, as replies go to the copy started
+    # last only. The note goes before the title (" · "), as the phone's list shows the name only up to there. Only
+    # Claude's copies are counted: its own records make that cheap, other agents' would scan every process
+    opened: dict[str, str] = {}
+    for s in running:
+        chat = resume.chat_id(s.session) if s.agent == "claude" else ""
+        copies = len(resume.copies_of(s.agent, chat)) if chat else 0
+        opened[s.session] = " (open twice)" if copies == 2 else f" (open {copies} times)" if copies > 2 else ""
     listed = [{"session": s.session,
-               "name": s.spoken() + chat_named(s) + (f" ({own_name()} locked)" if s.in_editor and locked else ""),
+               "name": s.spoken() + opened[s.session] + chat_named(s)
+               + (f" ({own_name()} locked)" if s.in_editor and locked else ""),
                "spawned": s.tab.owner == tmux.OWNER and s.tab.address in started,
                "launcher": s.launcher,  # started from the user's own launcher: no model switch on the phone
                "team": teams.get(s.session, ""),
@@ -669,17 +678,8 @@ def agents() -> dict:
                # last hands-free / talkback / PTT line for the chat-list row (not a full duplex mirror)
                "last": _last_line_json(s.session)}
               for s in running]
-    for entry, s in zip(listed, running):
+    for entry in listed:
         entry["state"] = "running"
-        # One row per chat: the user is told when it is open in more than one terminal, as replies go to the copy
-        # started last only. Only Claude's copies are counted: its own records make that cheap, other agents'
-        # would scan every process
-        chat = resume.chat_id(s.session) if s.agent == "claude" else ""
-        copies = len(resume.copies_of(s.agent, chat)) if chat else 0
-        if copies == 2:
-            entry["name"] += " (open twice)"
-        elif copies > 2:
-            entry["name"] += f" (open {copies} times)"
     try:
         gone = others({e["session"] for e in listed}, over)
     except Exception as e:  # a bad record must not empty the phone's list either
