@@ -226,9 +226,15 @@ def discover_all() -> int:
         for found in running:
             exact = next((k for k in known if k.agent == found.agent and k.session == found.session), None)
             if exact is not None:
-                # A session open twice is ambiguous: do not make the phone type into whichever copy happened to
-                # be enumerated first. One live copy is authoritative, including after Cursor restored its shell.
-                if found.tab and copies[found.session] == 1:
+                # A chat open twice goes to the copy started last, whichever copy was enumerated first: the user
+                # works in the one they opened last. One live copy is authoritative, including after Cursor
+                # restored its shell.
+                if copies[found.session] > 1:
+                    before = (exact.tab, exact.pid)
+                    exact.follow_newest()
+                    rebound += (exact.tab, exact.pid) != before  # the other copies find it followed already
+                    continue
+                if found.tab:
                     changed = ((exact.where, exact.tab, exact.pid, exact.born)
                                != (found.where, found.tab, found.pid, found.born))
                     marked = bool(found.launcher) and not exact.launcher  # once a launcher's, always: never cleared
@@ -506,28 +512,22 @@ def place(speaker: Speaker) -> str:
     its saved tab."""
     from voice import resume
     from voice.desktop import tmux
+    chat = resume.chat_id(speaker.session)
     # The copy started last is the one the user works in, while an older copy of the chat may still run elsewhere
-    speaker.follow_newest()
+    pinned = (speaker.tab, speaker.pid)
+    running = speaker.follow_newest()
+    if running and (speaker.tab, speaker.pid) != pinned:
+        _clear_reservation(chat, force=True)  # the chat is running: a leftover resume must not block the next one
     if speaker.tab and speaker.process_runs() and desktop().terminals.agent_pid(speaker.tab) == speaker.pid:
         return ""  # already the process we pinned for this id
-    chat = resume.chat_id(speaker.session)
     if speaker.in_editor:
         if cursor_window(speaker.where) or open_editor(speaker):
             return ""
         return "That Cursor chat isn't open, and its window didn't start."
     if not chat:
         return ""
-    found = resume.find_running(speaker.agent, chat)
-    if len(found) > 1:
-        return "That chat is open in more than one terminal, so I didn't start another."
-    if len(found) == 1:
-        pid, tab = found[0]
-        if not tab:
-            return "That chat is running, but not in a terminal I can type into."
-        speaker.tab, speaker.pid, speaker.born = tab, pid, started(pid)
-        speaker.save(SPEAKERS / f"{speaker.session}.json")
-        _clear_reservation(chat, force=True)  # the chat is running: a leftover resume must not block the next one
-        return ""
+    if running:  # a copy runs, and none in a terminal: starting another would run the chat twice
+        return "That chat is running, but not in a terminal I can type into."
     folder = resume.folder_of(speaker.agent, chat)
     if folder is None:
         return "That chat isn't running, and I don't know which folder to start it in."
@@ -592,7 +592,8 @@ def place(speaker: Speaker) -> str:
 def reachable(speaker: Speaker) -> bool:
     """Is that agent still running where its words would be typed: its terminal tab, or its Cursor window? In a tab,
     the same kind of agent in the same folder: agents are remembered for weeks, and a tab id can be reused (tmux
-    numbers panes from 0 again after a restart) by another agent, which must not get this one's messages."""
+    numbers panes from 0 again after a restart) by another agent, which must not get this one's messages.
+    A Claude chat is first followed to its newest copy in a terminal (Speaker.follow_newest), and that record saved."""
     global _tabs
     if speaker.agent == "claude":
         # The chat may have been opened again in another terminal, or its own tab closed while another copy runs.

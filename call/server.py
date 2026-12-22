@@ -675,7 +675,8 @@ def agents() -> dict:
         # Claude's copies are counted: its own records make that cheap, other agents' would scan every process
         chat = resume.chat_id(s.session) if s.agent == "claude" else ""
         found = resume.newest_running(s.agent, chat) if chat else None
-        if found and found[2] > 1:
+        _, _, _, copies = found or (0, Tab(), 0, 0)
+        if copies > 1:
             entry["name"] += " (open twice)"
     try:
         gone = others({e["session"] for e in listed}, over)

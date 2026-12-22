@@ -253,7 +253,7 @@ class Resuming(unittest.TestCase):
             path.unlink()
         self.speaker = Speaker("claude-" + CHAT, "claude", "proj", launcher="my-local")
         for patch in (mock.patch("voice.desktop.tmux.server_started", return_value=0.0),
-                      mock.patch("voice.resume.find_running", return_value=[]),
+                      mock.patch("voice.resume.newest_running", return_value=None),
                       mock.patch("voice.resume.folder_of", return_value=Path("/tmp/henchline-place")),
                       mock.patch.object(routing, "say"),
                       mock.patch.object(routing.Speaker, "save")):

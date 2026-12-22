@@ -1,6 +1,8 @@
 """A chat is recognised by its id."""
 
 import unittest
+from pathlib import Path
+from unittest import mock
 
 from tests import sandbox  # noqa: F401
 from voice import resume
@@ -67,7 +69,6 @@ class NewestCopy(unittest.TestCase):
     OLD, NEW, OTHER = 5_000_001, 5_000_002, 5_000_003
 
     def setUp(self):
-        from pathlib import Path
         self.records = Path.home() / ".claude/sessions"
         self.records.mkdir(parents=True, exist_ok=True)
         for pid in (self.OLD, self.NEW, self.OTHER):
@@ -77,7 +78,6 @@ class NewestCopy(unittest.TestCase):
     def newest(self, tabs: dict[int, Tab]):
         """newest_running for CHAT, with OLD and NEW its copies (NEW started later), OTHER another chat, and each
         process in the terminal `tabs` gives it."""
-        from unittest import mock
         chats = {self.OLD: self.CHAT, self.NEW: self.CHAT, self.OTHER: "another"}
         born = {self.OLD: 100, self.NEW: 200, self.OTHER: 300}
         with mock.patch.object(resume, "claude_record", side_effect=chats.get), \
@@ -87,13 +87,20 @@ class NewestCopy(unittest.TestCase):
 
     def test_the_copy_started_last_wins(self):
         found = self.newest({self.OLD: Tab("tmux", "%1"), self.NEW: Tab("tmux", "%2"), self.OTHER: Tab("tmux", "%3")})
-        self.assertEqual(found, (self.NEW, Tab("tmux", "%2"), 2))
+        self.assertEqual(found, (self.NEW, Tab("tmux", "%2"), 200, 2))
 
     def test_a_newer_copy_outside_any_terminal_leaves_the_older_one(self):
-        self.assertEqual(self.newest({self.OLD: Tab("tmux", "%1")}), (self.OLD, Tab("tmux", "%1"), 2))
+        self.assertEqual(self.newest({self.OLD: Tab("tmux", "%1")}), (self.OLD, Tab("tmux", "%1"), 100, 2))
 
-    def test_no_copy_in_a_terminal_is_none(self):
-        self.assertIsNone(self.newest({self.OTHER: Tab("tmux", "%3")}))
+    def test_with_no_copy_in_a_terminal_the_newest_has_no_tab(self):
+        self.assertEqual(self.newest({self.OTHER: Tab("tmux", "%3")}), (self.NEW, Tab(), 200, 2))
+
+    def test_a_copy_that_exited_meanwhile_is_not_counted(self):
+        from_tabs = {self.OLD: Tab("tmux", "%1"), self.NEW: Tab("tmux", "%2")}
+        with mock.patch.object(resume, "claude_record", side_effect={self.OLD: self.CHAT, self.NEW: self.CHAT}.get), \
+                mock.patch("voice.agents.started", side_effect={self.OLD: 100, self.NEW: 0}.get), \
+                mock.patch.object(resume, "terminal_of", side_effect=lambda pid, environ: from_tabs[pid]):
+            self.assertEqual(resume.newest_running("claude", self.CHAT), (self.OLD, Tab("tmux", "%1"), 100, 1))
 
 
 class KonsoleTitle(unittest.TestCase):

@@ -228,15 +228,18 @@ class Discovery(unittest.TestCase):
         self.assertFalse((self.speakers / f"{placeholder}.json").exists())
         self.assertEqual(routing.Speaker.load(self.speakers / f"{session}.json").tab, self.tab)
 
-    def test_two_live_copies_of_one_chat_are_not_picked_between(self):
+    def test_two_live_copies_of_one_chat_go_to_the_one_started_last(self):
         session = "claude-" + self.CHAT
         routing.Speaker(session, "claude", "driver_pkg", at=1).save(self.speakers / f"{session}.json")
-        one = routing.Speaker(session, "claude", "driver_pkg", self.tab, pid=44, born=55)
-        two = routing.Speaker(session, "claude", "driver_pkg", Tab("tmux", "%8"), pid=66, born=77)
+        one = routing.Speaker(session, "claude", "driver_pkg", Tab("tmux", "%8"), pid=66, born=77)
+        two = routing.Speaker(session, "claude", "driver_pkg", self.tab, pid=44, born=55)
         patches = self.discovered(one, two)
-        with patches[0], patches[1], patches[2], patches[3]:
+        with patches[0], patches[1], patches[2], patches[3], \
+                mock.patch("voice.state.SPEAKERS", self.speakers), \
+                mock.patch("voice.resume.newest_running", return_value=(66, Tab("tmux", "%8"), 77, 2)):
             self.assertEqual(routing.discover_all(), 0)
-        self.assertFalse(routing.Speaker.load(self.speakers / f"{session}.json").tab)
+        saved = routing.Speaker.load(self.speakers / f"{session}.json")
+        self.assertEqual((saved.tab, saved.pid, saved.born), (Tab("tmux", "%8"), 66, 77))
 
 
 class Placing(unittest.TestCase):
@@ -257,13 +260,12 @@ class Placing(unittest.TestCase):
         for path in routing._RESUMING.glob("*"):
             path.unlink()
 
-    def test_two_copies_are_refused(self):
-        hits = [(11, Tab("tmux", "%1")), (12, Tab("tmux", "%2"))]
-        with mock.patch("voice.resume.find_running", return_value=hits) as found, \
+    def test_a_copy_outside_any_terminal_is_not_started_again(self):
+        with mock.patch("voice.resume.newest_running", return_value=(12, Tab(), 120, 2)) as found, \
                 mock.patch("voice.desktop.tmux.resume") as resume, \
                 mock.patch.object(routing, "say") as say:
             note = routing.place(self.speaker)
-        self.assertEqual(note, "That chat is open in more than one terminal, so I didn't start another.")
+        self.assertEqual(note, "That chat is running, but not in a terminal I can type into.")
         found.assert_called_once_with("claude", self.CHAT)
         resume.assert_not_called()
         say.assert_not_called()
@@ -272,8 +274,7 @@ class Placing(unittest.TestCase):
     def test_a_newer_copy_in_another_terminal_gets_the_words(self):
         self.speaker.tab, self.speaker.pid, self.speaker.born = Tab("tmux", "%1"), 11, 110
         terminals = mock.Mock(**{"agent_pid.return_value": 12})
-        with mock.patch("voice.resume.newest_running", return_value=(12, Tab("tmux", "%2"), 2)), \
-                mock.patch("voice.resume.find_running") as found, \
+        with mock.patch("voice.resume.newest_running", return_value=(12, Tab("tmux", "%2"), 120, 2)), \
                 mock.patch("voice.agents.started", side_effect={11: 110, 12: 120}.get), \
                 mock.patch.object(routing, "desktop", return_value=mock.Mock(terminals=terminals)), \
                 mock.patch.object(routing.Speaker, "save") as save:
@@ -281,7 +282,6 @@ class Placing(unittest.TestCase):
         self.assertEqual(note, "")
         self.assertEqual((self.speaker.tab, self.speaker.pid, self.speaker.born), (Tab("tmux", "%2"), 12, 120))
         save.assert_called_once()
-        found.assert_not_called()
 
     def test_a_record_whose_tab_closed_follows_the_copy_still_running(self):
         session = "claude-" + self.CHAT
@@ -291,7 +291,7 @@ class Placing(unittest.TestCase):
         self.addCleanup(path.unlink, missing_ok=True)
         terminals = mock.Mock(**{"agent_running.return_value": True})
         listed = [(Tab("cursor-term", "7"), 12)]
-        with mock.patch("voice.resume.newest_running", return_value=(12, Tab("cursor-term", "7"), 1)), \
+        with mock.patch("voice.resume.newest_running", return_value=(12, Tab("cursor-term", "7"), 120, 1)), \
                 mock.patch("voice.agents.started", side_effect={11: 0, 12: 120}.get), \
                 mock.patch.object(routing, "desktop", return_value=mock.Mock(terminals=terminals)), \
                 mock.patch.object(routing, "_tabs", (routing.time.monotonic(), listed)):
@@ -299,7 +299,7 @@ class Placing(unittest.TestCase):
         self.assertEqual(routing.Speaker.load(path).tab, Tab("cursor-term", "7"))
 
     def test_a_resume_that_pins_is_announced(self):
-        with mock.patch("voice.resume.find_running", return_value=[]), \
+        with mock.patch("voice.resume.newest_running", return_value=None), \
                 mock.patch("voice.resume.folder_of", return_value=Path("/tmp/henchline-place")), \
                 mock.patch("voice.desktop.tmux.resume", return_value=Tab("tmux", "%9")) as resume, \
                 mock.patch.object(routing, "say") as say, \
@@ -319,7 +319,7 @@ class Placing(unittest.TestCase):
             clock["t"] += 0.35
             return clock["t"]
 
-        with mock.patch("voice.resume.find_running", return_value=[]), \
+        with mock.patch("voice.resume.newest_running", return_value=None), \
                 mock.patch("voice.resume.folder_of", return_value=Path("/tmp/henchline-place")), \
                 mock.patch("voice.desktop.tmux.resume", return_value=Tab("tmux", "%9")) as resume, \
                 mock.patch.object(routing, "say") as say, \
@@ -347,7 +347,7 @@ class Placing(unittest.TestCase):
 
         desk = mock.Mock()
         desk.terminals.agent_running.return_value = True
-        with mock.patch("voice.resume.find_running", return_value=[]), \
+        with mock.patch("voice.resume.newest_running", return_value=None), \
                 mock.patch("voice.resume.folder_of", return_value=Path("/tmp/henchline-place")), \
                 mock.patch("voice.desktop.tmux.resume", return_value=Tab("tmux", "%9")) as resume, \
                 mock.patch.object(routing, "say"), \
@@ -369,7 +369,7 @@ class Placing(unittest.TestCase):
             return clock["t"]
 
         desk = mock.Mock()
-        with mock.patch("voice.resume.find_running", return_value=[]), \
+        with mock.patch("voice.resume.newest_running", return_value=None), \
                 mock.patch("voice.resume.folder_of", return_value=Path("/tmp/henchline-place")), \
                 mock.patch("voice.desktop.tmux.resume", return_value=Tab("tmux", "%9")) as resume, \
                 mock.patch.object(routing, "say"), \
@@ -401,7 +401,7 @@ class Placing(unittest.TestCase):
             return 0 if ticks["n"] < 2 else 100
 
         other = routing.Speaker("claude-" + self.CHAT, "claude", "henchline")
-        with mock.patch("voice.resume.find_running", return_value=[]), \
+        with mock.patch("voice.resume.newest_running", return_value=None), \
                 mock.patch("voice.resume.folder_of", return_value=Path("/tmp/henchline-place")), \
                 mock.patch("voice.desktop.tmux.resume", side_effect=resume) as resumed, \
                 mock.patch("voice.desktop.tmux.pane_there", return_value=True), \
@@ -442,7 +442,7 @@ class Placing(unittest.TestCase):
             return False
 
         other = routing.Speaker("claude-" + self.CHAT, "claude", "henchline")
-        with mock.patch("voice.resume.find_running", return_value=[]), \
+        with mock.patch("voice.resume.newest_running", return_value=None), \
                 mock.patch("voice.resume.folder_of", return_value=Path("/tmp/henchline-place")), \
                 mock.patch("voice.desktop.tmux.resume", return_value=Tab("tmux", "%9")) as resume, \
                 mock.patch("voice.desktop.tmux.pane_there", return_value=True), \
@@ -466,7 +466,7 @@ class Placing(unittest.TestCase):
         routing._RESUMING.mkdir(parents=True, exist_ok=True)
         (routing._RESUMING / self.CHAT).write_text(
             '{"pid": 1, "token": "held", "phase": "up", "owner": "tmux", "address": "%9"}')
-        with mock.patch("voice.resume.find_running", return_value=[]), \
+        with mock.patch("voice.resume.newest_running", return_value=None), \
                 mock.patch("voice.resume.folder_of", return_value=Path("/tmp/henchline-place")), \
                 mock.patch("voice.desktop.tmux.resume") as resume, \
                 mock.patch("voice.desktop.tmux.pane_there", return_value=None), \
@@ -484,7 +484,7 @@ class Placing(unittest.TestCase):
         return written
 
     def _resumed_with(self, *patches) -> tuple[str, mock.Mock]:
-        with mock.patch("voice.resume.find_running", return_value=[]), \
+        with mock.patch("voice.resume.newest_running", return_value=None), \
                 mock.patch("voice.resume.folder_of", return_value=Path("/tmp/henchline-place")), \
                 mock.patch("voice.desktop.tmux.resume", return_value=Tab("tmux", "%9")) as resume, \
                 mock.patch.object(routing, "say"), \
