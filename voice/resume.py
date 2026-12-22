@@ -226,27 +226,31 @@ def terminal_of(pid: int, environ: bytes) -> Tab:
     return tab
 
 
-def newest_running(agent: str, chat: str) -> tuple[int, Tab, int] | None:
-    """The copy of this chat started last that runs in a terminal: (its pid, its tab, how many processes run the
-    chat, in a terminal or not). None when no copy runs in one. A chat opened again elsewhere (`claude --continue`
-    in another terminal) leaves the first copy running with the same id, and the user works in the newer one."""
+def newest_running(agent: str, chat: str) -> tuple[int, Tab, int, int] | None:
+    """The copy of this chat started last that runs in a terminal: (its pid, its tab, when it started in clock ticks
+    since boot, how many processes run the chat, in a terminal or not). When no copy is in a terminal, the copy
+    started last with an empty tab; None when none runs. A chat opened again elsewhere (`claude --continue` in
+    another terminal) leaves the first copy running with the same id, and the user works in the newer one."""
+    from voice.desktop import Tab
     from voice.agents import started
     if agent == "claude":
         # Claude Code writes a record for each of its running processes: its copies are found there without
         # reading every process's environment, which matters because the phone's chat list asks for each chat
         pids = [int(path.stem) for path in (Path.home() / ".claude/sessions").glob("*.json") if path.stem.isdigit()]
-        copies = [pid for pid in pids if claude_record(pid) == chat]
+        pids = [pid for pid in pids if claude_record(pid) == chat]
     else:
-        copies = [pid for pid, _ in find_running(agent, chat)]
-    for pid in sorted(copies, key=started, reverse=True):  # newest first: usually the first one has its tab
+        pids = [pid for pid, _ in find_running(agent, chat)]
+    born = {pid: started(pid) for pid in pids}
+    copies = sorted((pid for pid in pids if born[pid]), key=born.get, reverse=True)  # 0: it has exited since
+    for pid in copies:  # newest first: usually the first one has its tab
         try:
             environ = Path(f"/proc/{pid}/environ").read_bytes()
         except OSError:
             environ = b""
         tab = terminal_of(pid, environ)
         if tab:
-            return pid, tab, len(copies)
-    return None
+            return pid, tab, born[pid], len(copies)
+    return (copies[0], Tab(), born[copies[0]], len(copies)) if copies else None
 
 
 def runs_in(tab, pid: int) -> bool:
