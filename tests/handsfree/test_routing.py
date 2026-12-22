@@ -258,7 +258,8 @@ class Discovery(unittest.TestCase):
 
 
 class Placing(unittest.TestCase):
-    """A dead chat is resumed once. Two live copies are left alone, and a resume that never pins is not started again."""
+    """A dead chat is resumed once. Of two live copies the one started last gets the words, and a resume that never
+    pins is not started again."""
 
     CHAT = "2ed6eebc-f2ce-43e5-8730-fc126b9f6794"
 
