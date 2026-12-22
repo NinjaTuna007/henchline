@@ -524,6 +524,25 @@ class Speaker:
                 self.launcher = marked(Path(f"/proc/{pid}/environ").read_bytes()).get(HENCHLINE_LAUNCHER, "")
         return True
 
+    def follow_newest(self) -> bool:
+        """Points the record at the newest running copy of its chat that is in a terminal (resume.newest_running)
+        and saves it, without waiting for the chat to speak from there. Whether the record changed. A key with no
+        chat id, or a chat with no copy in a terminal, keeps its record."""
+        from voice.agents import started
+        from voice.resume import chat_id, newest_running
+
+        chat = chat_id(self.session)
+        found = newest_running(self.agent, chat) if chat else None
+        if found is None:
+            return False
+        pid, tab, _ = found
+        born = started(pid)
+        if (pid, born, tab) == (self.pid, self.born, self.tab):
+            return False
+        self.tab, self.pid, self.born = tab, pid, born
+        self.save(SPEAKERS / f"{self.session}.json")
+        return True
+
     def save(self, path: Path) -> None:
         write_json(path, {**asdict(self), "tab": [self.tab.owner, self.tab.address]})
         if path.parent == SPEAKERS:  # known under this key again (a found key comes back for the next agent there)

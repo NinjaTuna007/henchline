@@ -189,5 +189,19 @@ class CrewEntries(unittest.TestCase):
         self.assertEqual((listed[0]["launcher"], listed[0]["name"]), ("my-local", "my-local, in project"))
 
 
+    def test_a_chat_open_in_two_terminals_is_one_row_that_says_so(self):
+        session = "claude-7f867b40-b715-4c23-92d6-66484e6c3381"
+        speaker = Speaker(session, "claude", "project", PANE)
+        with mock.patch.object(server, "recent_speakers", return_value=[speaker]), \
+                mock.patch.object(server.routing, "reachable", return_value=True), \
+                mock.patch.object(server.resume, "newest_running", return_value=(12, PANE, 2)), \
+                mock.patch.object(server, "last_speaker", return_value=None), \
+                mock.patch.object(server, "desktop", return_value=mock.Mock(**{"locked.return_value": False})), \
+                mock.patch.object(server, "spawned", return_value=[]), \
+                mock.patch.object(server, "others", return_value=[]), \
+                mock.patch.object(server, "chat_named", return_value=""):
+            listed = server.agents()["agents"]
+        self.assertEqual([entry["name"] for entry in listed], ["Claude, in project (open twice)"])
+
 if __name__ == "__main__":
     unittest.main()
