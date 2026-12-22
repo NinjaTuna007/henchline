@@ -537,16 +537,15 @@ class Speaker:
             return None
         # Mostly the pinned process is the only copy, or the newest one: then its tab is not looked up again, which
         # costs a subprocess for each chat on every refresh of the phone's list
-        born = {pid: started(pid) for pid in copies_of(self.agent, chat)}
-        running = [pid for pid in born if born[pid]]  # 0: it has exited since
+        born = {pid: started(pid) for pid in copies_of(self.agent, chat)}  # 0: it has exited since
         if self.tab and self.born and born.get(self.pid) == self.born == max(born.values()):
-            return self.pid, self.tab, self.born, len(running)
-        found = newest_running(self.agent, chat)
+            return self.pid, self.tab, self.born, sum(1 for tick in born.values() if tick)
+        found = newest_running(self.agent, chat, born=born)
         if found is None:
             return None
-        pid, tab, born, _ = found
-        if tab and (tab, pid, born) != (self.tab, self.pid, self.born):
-            self.tab, self.pid, self.born = tab, pid, born
+        pid, tab, tick, _ = found
+        if tab and (tab, pid, tick) != (self.tab, self.pid, self.born):
+            self.tab, self.pid, self.born = tab, pid, tick
             self.save(SPEAKERS / f"{self.session}.json")
         return found
 

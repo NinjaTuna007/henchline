@@ -236,14 +236,17 @@ def copies_of(agent: str, chat: str) -> list[int]:
     return [pid for pid, _ in find_running(agent, chat)]
 
 
-def newest_running(agent: str, chat: str) -> tuple[int, Tab, int, int] | None:
+def newest_running(agent: str, chat: str, *, born: dict[int, int] | None = None) -> tuple[int, Tab, int, int] | None:
     """The copy of this chat started last that runs in a terminal: (its pid, its tab, when it started in clock ticks
     since boot, how many processes run the chat, in a terminal or not). When no copy is in a terminal, the copy
     started last with an empty tab; None when none runs. A chat opened again elsewhere (`claude --continue` in
-    another terminal) leaves the first copy running with the same id, and the user works in the newer one."""
+    another terminal) leaves the first copy running with the same id, and the user works in the newer one.
+    born: each copy's pid and start tick (0 once it exited), when the caller has listed them already; else they
+    are listed here (copies_of)."""
     from voice.desktop import Tab
     from voice.agents import started
-    born = {pid: started(pid) for pid in copies_of(agent, chat)}
+    if born is None:
+        born = {pid: started(pid) for pid in copies_of(agent, chat)}
     copies = sorted((pid for pid in born if born[pid]), key=born.get, reverse=True)  # 0: it has exited since
     for pid in copies:  # newest first: usually the first one has its tab
         try:
