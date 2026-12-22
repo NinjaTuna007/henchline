@@ -242,6 +242,21 @@ class Discovery(unittest.TestCase):
         self.assertEqual((saved.tab, saved.pid, saved.born), (Tab("tmux", "%8"), 66, 77))
 
 
+    def test_a_quiet_chat_open_twice_comes_back_with_its_launcher(self):
+        session = "claude-" + self.CHAT
+        known = routing.Speaker(session, "claude", "driver_pkg", Tab("tmux", "%8"), at=1, pid=66, born=77)
+        known.save(self.speakers / f"{session}.json")
+        one = routing.Speaker(session, "claude", "driver_pkg", Tab("tmux", "%8"), pid=66, born=77)
+        two = routing.Speaker(session, "claude", "driver_pkg", self.tab, pid=44, born=55, launcher="my-local")
+        patches = self.discovered(one, two)
+        with patches[0], patches[1], patches[2], patches[3], \
+                mock.patch("voice.state.SPEAKERS", self.speakers), \
+                mock.patch("voice.resume.newest_running", return_value=(66, Tab("tmux", "%8"), 77, 2)):
+            routing.discover_all()
+        saved = routing.Speaker.load(self.speakers / f"{session}.json")
+        self.assertEqual((saved.tab, saved.pid, saved.launcher), (Tab("tmux", "%8"), 66, "my-local"))
+        self.assertGreater(saved.at, 1)
+
 class Placing(unittest.TestCase):
     """A dead chat is resumed once. Two live copies are left alone, and a resume that never pins is not started again."""
 
@@ -266,7 +281,7 @@ class Placing(unittest.TestCase):
                 mock.patch.object(routing, "say") as say:
             note = routing.place(self.speaker)
         self.assertEqual(note, "That chat is running, but not in a terminal I can type into.")
-        found.assert_called_once_with("claude", self.CHAT)
+        found.assert_called_once_with("claude", self.CHAT, born={})  # no copy has a record in the test's HOME
         resume.assert_not_called()
         say.assert_not_called()
         self.assertEqual(self.speaker.pid, 0)

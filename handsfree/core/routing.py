@@ -232,7 +232,16 @@ def discover_all() -> int:
                 if copies[found.session] > 1:
                     before = (exact.tab, exact.pid)
                     exact.follow_newest()
-                    rebound += (exact.tab, exact.pid) != before  # the other copies find it followed already
+                    moved = (exact.tab, exact.pid) != before  # the other copies find it followed already
+                    # As for one copy: a launcher's mark from any copy is kept, and a quiet chat comes back to the
+                    # phone's list
+                    marked = bool(found.launcher) and not exact.launcher
+                    stale = time.time() - exact.at >= SPEAKER_MEMORY
+                    if marked or stale:
+                        exact.at = found.at if stale else exact.at
+                        exact.launcher = exact.launcher or found.launcher
+                        exact.save(SPEAKERS / f"{exact.session}.json")
+                    rebound += moved or marked or stale
                     continue
                 if found.tab:
                     changed = ((exact.where, exact.tab, exact.pid, exact.born)
