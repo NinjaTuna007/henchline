@@ -69,7 +69,7 @@ from call.host_config import DEFAULT_CONFIG, LOOPBACK, HostConfig, Tls, listen_a
 from call import tailscale  # noqa: E402
 from voice import phoneasr, phonevoice
 from call.auth import SIGNED  # noqa: E402  (a name only: the signed API itself loads with host.json)
-from voice import chains, commands, cursor_cli, files, grok_acp, minions, permissions, pickup, plans, reminders, snaps, spool, screenshot, subagents, usage, voices, workflows  # noqa: E402
+from voice import chains, commands, cursor_cli, files, grok_acp, minions, permissions, pickup, plans, reminders, resume, snaps, spool, screenshot, subagents, usage, voices, workflows  # noqa: E402
 from voice.agents import AGENT_VOICES, DEFAULT_VOICE  # noqa: E402
 from voice.delivery import Refusal  # noqa: E402
 from voice.state import LAPTOP_AUDIO_PATH  # noqa: E402  (bound of the phone audio's path here, for ear_cut)
@@ -657,6 +657,7 @@ def agents() -> dict:
     except Exception as e:
         print(f"ended: {e}", file=sys.stderr)
         over = []
+    running = [s for s in recent_speakers() if routing.reachable(s)]
     listed = [{"session": s.session,
                "name": s.spoken() + chat_named(s) + (f" ({own_name()} locked)" if s.in_editor and locked else ""),
                "spawned": s.tab.owner == tmux.OWNER and s.tab.address in started,
@@ -667,9 +668,15 @@ def agents() -> dict:
                "workflow": workflows.live(s.session) if s.agent == "claude" else None,
                # last hands-free / talkback / PTT line for the chat-list row (not a full duplex mirror)
                "last": _last_line_json(s.session)}
-              for s in recent_speakers() if routing.reachable(s)]
-    for entry in listed:
+              for s in running]
+    for entry, s in zip(listed, running):
         entry["state"] = "running"
+        # One row per chat: the user is told when it is open in a second terminal, where replies don't go. Only
+        # Claude's copies are counted: its own records make that cheap, other agents' would scan every process
+        chat = resume.chat_id(s.session) if s.agent == "claude" else ""
+        found = resume.newest_running(s.agent, chat) if chat else None
+        if found and found[2] > 1:
+            entry["name"] += " (open twice)"
     try:
         gone = others({e["session"] for e in listed}, over)
     except Exception as e:  # a bad record must not empty the phone's list either
@@ -696,7 +703,6 @@ def where_of(agent: str, session: str) -> str:
     ("codex-_home_me_project") by matching the folders it could be. "" when it can't be said."""
     rest = session.removeprefix(f"{agent}-")
     if re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", rest):
-        from voice import resume
         try:
             return folder_name(resume.folder_of(agent, rest))
         except Exception:  # noqa: BLE001 - an unreadable record: just not named

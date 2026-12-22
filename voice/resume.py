@@ -9,9 +9,13 @@ from __future__ import annotations
 import os
 import re
 from pathlib import Path
+from typing import TYPE_CHECKING
 from urllib.parse import unquote
 
 from voice.launchers import HENCHLINE_LAUNCHER
+
+if TYPE_CHECKING:
+    from voice.desktop import Tab
 
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 MARK = {"claude": "CLAUDE_CODE_SESSION_ID", "cursor": "CURSOR_CONVERSATION_ID", "codex": "CODEX_THREAD_ID"}
@@ -183,7 +187,6 @@ def find_running(agent: str, chat: str) -> list:
     """Every agent process that is this chat: (pid, terminal). Empty when none. More than one is the caller's
     to refuse. A terminal-less match is included, so a second copy is not started just because the tab is unknown."""
     from voice.agents import process
-    from voice.desktop import Tab
     hits = []
     for entry in Path("/proc").iterdir():
         if not entry.name.isdigit():
@@ -202,18 +205,48 @@ def find_running(agent: str, chat: str) -> list:
         running = process(pid)
         if not running or running.agent != agent or running.is_editor:
             continue
-        tab = tab_of(raw)
-        if tab and not runs_in(tab, pid):
-            # The environment is inherited: an agent in an editor's terminal carries the Konsole tab or tmux pane
-            # the editor was started from, where another agent may run (2026-11-23: a helper's reports were typed
-            # into a different Claude that way)
-            tab = Tab()
-        if not tab:
-            tab = _tmux_pane(pid)
-        if not tab:
-            tab = _cursor_terminal(pid)
-        hits.append((pid, tab))
+        hits.append((pid, terminal_of(pid, raw)))
     return hits
+
+
+def terminal_of(pid: int, environ: bytes) -> Tab:
+    """The terminal tab whose agent in front is that process, given its environment (b"" when unreadable): its
+    tmux pane, Konsole tab or Cursor terminal. Empty when it runs in none Henchline can type into."""
+    from voice.desktop import Tab
+    tab = tab_of(environ)
+    if tab and not runs_in(tab, pid):
+        # The environment is inherited: an agent in an editor's terminal carries the Konsole tab or tmux pane
+        # the editor was started from, where another agent may run (2026-11-23: a helper's reports were typed
+        # into a different Claude that way)
+        tab = Tab()
+    if not tab:
+        tab = _tmux_pane(pid)
+    if not tab:
+        tab = _cursor_terminal(pid)
+    return tab
+
+
+def newest_running(agent: str, chat: str) -> tuple[int, Tab, int] | None:
+    """The copy of this chat started last that runs in a terminal: (its pid, its tab, how many processes run the
+    chat, in a terminal or not). None when no copy runs in one. A chat opened again elsewhere (`claude --continue`
+    in another terminal) leaves the first copy running with the same id, and the user works in the newer one."""
+    from voice.agents import started
+    if agent == "claude":
+        # Claude Code writes a record for each of its running processes: its copies are found there without
+        # reading every process's environment, which matters because the phone's chat list asks for each chat
+        pids = [int(path.stem) for path in (Path.home() / ".claude/sessions").glob("*.json") if path.stem.isdigit()]
+        copies = [pid for pid in pids if claude_record(pid) == chat]
+    else:
+        copies = [pid for pid, _ in find_running(agent, chat)]
+    for pid in sorted(copies, key=started, reverse=True):  # newest first: usually the first one has its tab
+        try:
+            environ = Path(f"/proc/{pid}/environ").read_bytes()
+        except OSError:
+            environ = b""
+        tab = terminal_of(pid, environ)
+        if tab:
+            return pid, tab, len(copies)
+    return None
 
 
 def runs_in(tab, pid: int) -> bool:

@@ -269,6 +269,35 @@ class Placing(unittest.TestCase):
         say.assert_not_called()
         self.assertEqual(self.speaker.pid, 0)
 
+    def test_a_newer_copy_in_another_terminal_gets_the_words(self):
+        self.speaker.tab, self.speaker.pid, self.speaker.born = Tab("tmux", "%1"), 11, 110
+        terminals = mock.Mock(**{"agent_pid.return_value": 12})
+        with mock.patch("voice.resume.newest_running", return_value=(12, Tab("tmux", "%2"), 2)), \
+                mock.patch("voice.resume.find_running") as found, \
+                mock.patch("voice.agents.started", side_effect={11: 110, 12: 120}.get), \
+                mock.patch.object(routing, "desktop", return_value=mock.Mock(terminals=terminals)), \
+                mock.patch.object(routing.Speaker, "save") as save:
+            note = routing.place(self.speaker)
+        self.assertEqual(note, "")
+        self.assertEqual((self.speaker.tab, self.speaker.pid, self.speaker.born), (Tab("tmux", "%2"), 12, 120))
+        save.assert_called_once()
+        found.assert_not_called()
+
+    def test_a_record_whose_tab_closed_follows_the_copy_still_running(self):
+        session = "claude-" + self.CHAT
+        path = routing.SPEAKERS / f"{session}.json"
+        routing.SPEAKERS.mkdir(parents=True, exist_ok=True)
+        routing.Speaker(session, "claude", "henchline", Tab("tmux", "%1"), pid=11, born=110).save(path)
+        self.addCleanup(path.unlink, missing_ok=True)
+        terminals = mock.Mock(**{"agent_running.return_value": True})
+        listed = [(Tab("cursor-term", "7"), 12)]
+        with mock.patch("voice.resume.newest_running", return_value=(12, Tab("cursor-term", "7"), 1)), \
+                mock.patch("voice.agents.started", side_effect={11: 0, 12: 120}.get), \
+                mock.patch.object(routing, "desktop", return_value=mock.Mock(terminals=terminals)), \
+                mock.patch.object(routing, "_tabs", (routing.time.monotonic(), listed)):
+            self.assertTrue(routing.reachable(routing.Speaker.load(path)))
+        self.assertEqual(routing.Speaker.load(path).tab, Tab("cursor-term", "7"))
+
     def test_a_resume_that_pins_is_announced(self):
         with mock.patch("voice.resume.find_running", return_value=[]), \
                 mock.patch("voice.resume.folder_of", return_value=Path("/tmp/henchline-place")), \

@@ -506,6 +506,8 @@ def place(speaker: Speaker) -> str:
     its saved tab."""
     from voice import resume
     from voice.desktop import tmux
+    # The copy started last is the one the user works in, while an older copy of the chat may still run elsewhere
+    speaker.follow_newest()
     if speaker.tab and speaker.process_runs() and desktop().terminals.agent_pid(speaker.tab) == speaker.pid:
         return ""  # already the process we pinned for this id
     chat = resume.chat_id(speaker.session)
@@ -592,6 +594,10 @@ def reachable(speaker: Speaker) -> bool:
     the same kind of agent in the same folder: agents are remembered for weeks, and a tab id can be reused (tmux
     numbers panes from 0 again after a restart) by another agent, which must not get this one's messages."""
     global _tabs
+    if speaker.agent == "claude":
+        # The chat may have been opened again in another terminal, or its own tab closed while another copy runs.
+        # Claude's own records make this cheap enough for every listing; other agents are followed in place()
+        speaker.follow_newest()
     if speaker.tab:
         if not desktop().terminals.agent_running(speaker.tab):
             return False
