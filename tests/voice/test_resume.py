@@ -85,6 +85,13 @@ class NewestCopy(unittest.TestCase):
                 mock.patch.object(resume, "terminal_of", side_effect=lambda pid, environ: tabs.get(pid, Tab())):
             return resume.newest_running("claude", self.CHAT)
 
+    def test_the_copies_are_the_processes_whose_record_names_the_chat(self):
+        chats = {self.OLD: self.CHAT, self.NEW: self.CHAT, self.OTHER: "another"}
+        with mock.patch.object(resume, "claude_record", side_effect=chats.get), \
+                mock.patch.object(resume, "terminal_of") as terminal:
+            self.assertEqual(sorted(resume.copies_of("claude", self.CHAT)), [self.OLD, self.NEW])
+        terminal.assert_not_called()
+
     def test_the_copy_started_last_wins(self):
         found = self.newest({self.OLD: Tab("tmux", "%1"), self.NEW: Tab("tmux", "%2"), self.OTHER: Tab("tmux", "%3")})
         self.assertEqual(found, (self.NEW, Tab("tmux", "%2"), 200, 2))
