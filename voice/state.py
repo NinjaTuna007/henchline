@@ -527,11 +527,21 @@ class Speaker:
     def follow_newest(self) -> tuple[int, Tab, int, int] | None:
         """Points the record at the newest running copy of its chat that is in a terminal and saves it, without
         waiting for the chat to speak from there. Returns what resume.newest_running found: None when no copy runs,
-        an empty tab when none is in a terminal (the record is then kept). A key with no chat id is left alone."""
-        from voice.resume import chat_id, newest_running
+        an empty tab when none is in a terminal (the record is then kept). When the pinned process is the newest
+        copy, it is returned with its saved tab. A key with no chat id is left alone."""
+        from voice.agents import started
+        from voice.resume import chat_id, copies_of, newest_running
 
         chat = chat_id(self.session)
-        found = newest_running(self.agent, chat) if chat else None
+        if not chat:
+            return None
+        # Mostly the pinned process is the only copy, or the newest one: then its tab is not looked up again, which
+        # costs a subprocess for each chat on every refresh of the phone's list
+        born = {pid: started(pid) for pid in copies_of(self.agent, chat)}
+        running = [pid for pid in born if born[pid]]  # 0: it has exited since
+        if self.tab and self.born and born.get(self.pid) == self.born == max(born.values()):
+            return self.pid, self.tab, self.born, len(running)
+        found = newest_running(self.agent, chat)
         if found is None:
             return None
         pid, tab, born, _ = found
