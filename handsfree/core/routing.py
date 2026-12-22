@@ -238,7 +238,8 @@ def discover_all() -> int:
                     marked = bool(found.launcher) and not exact.launcher
                     stale = time.time() - exact.at >= SPEAKER_MEMORY
                     if marked or stale:
-                        exact.at = found.at if stale else exact.at
+                        if stale:
+                            exact.at = found.at
                         exact.launcher = exact.launcher or found.launcher
                         exact.save(SPEAKERS / f"{exact.session}.json")
                     rebound += moved or marked or stale
